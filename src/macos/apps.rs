@@ -7,6 +7,7 @@ pub struct InstalledApp {
     pub bundle_id: String,
     pub name: String,
     pub version: String,
+    pub executable: Option<String>,
     pub path: PathBuf,
 }
 
@@ -35,6 +36,7 @@ pub fn parse_app_bundle(path: &Path) -> Result<InstalledApp> {
             .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
             .unwrap_or_default(),
         version: field("CFBundleShortVersionString").unwrap_or_default(),
+        executable: field("CFBundleExecutable"),
         path: path.to_path_buf(),
     })
 }
@@ -127,11 +129,16 @@ mod tests {
             "CFBundleShortVersionString".into(),
             Value::String("1.2".into()),
         );
+        info.insert(
+            "CFBundleExecutable".into(),
+            Value::String(" Example ".into()),
+        );
         plist::to_file_binary(&path, &info).unwrap();
         let parsed = parse_app_bundle(&app).unwrap();
         assert_eq!(parsed.bundle_id, "org.example.app");
         assert_eq!(parsed.name, "Example");
         assert_eq!(parsed.version, "1.2");
+        assert_eq!(parsed.executable.as_deref(), Some("Example"));
         info.remove("CFBundleIdentifier");
         plist::to_file_binary(&path, &info).unwrap();
         assert!(parse_app_bundle(&app).is_err());

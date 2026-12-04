@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize)]
 pub(super) struct AppConfig {
     #[serde(rename = "packageName")]
-    pub package_name: PackageName,
+    pub package_name: StringList,
+    #[serde(default, rename = "helperFile")]
+    pub helper_file: Option<StringList>,
     #[serde(default, rename = "appBaseLocate")]
     pub app_base_locate: Option<String>,
     #[serde(default, rename = "bridgeFile")]
@@ -40,7 +42,7 @@ pub(super) struct AppConfig {
 impl AppConfig {
     pub fn matches(&self, bundle_id: &str) -> bool {
         self.package_name
-            .patterns()
+            .values()
             .iter()
             .any(|pattern| match pattern.strip_suffix('*') {
                 Some(prefix) => bundle_id.starts_with(prefix),
@@ -62,16 +64,16 @@ impl AppConfig {
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-pub(super) enum PackageName {
+pub(super) enum StringList {
     One(String),
     Many(Vec<String>),
 }
 
-impl PackageName {
-    pub fn patterns(&self) -> &[String] {
+impl StringList {
+    pub fn values(&self) -> &[String] {
         match self {
-            Self::One(pattern) => std::slice::from_ref(pattern),
-            Self::Many(patterns) => patterns,
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Many(values) => values,
         }
     }
 }

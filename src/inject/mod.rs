@@ -6,6 +6,7 @@ mod signing;
 use crate::macos::apps::{self, InstalledApp};
 use anyhow::{bail, Context, Result};
 use config::AppConfig;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -13,6 +14,17 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_BRIDGE: &str = "/Contents/Frameworks/";
 const INJECT_REF: &str = "@executable_path/q";
+
+struct InjectionTarget {
+    binary: PathBuf,
+    executable_dir: PathBuf,
+}
+
+struct Payload {
+    q: PathBuf,
+    destination: PathBuf,
+    link_target: PathBuf,
+}
 
 fn locate(bundle_id: &str) -> Result<(AppConfig, InstalledApp)> {
     let entry = config::load()?
@@ -28,19 +40,148 @@ fn locate(bundle_id: &str) -> Result<(AppConfig, InstalledApp)> {
     Ok((entry, app))
 }
 
-fn injection_target(config: &AppConfig, app: &InstalledApp) -> Option<PathBuf> {
-    let file = config.inject_file.as_deref()?;
-    Some(
-        app.path
-            .join(
-                config
-                    .bridge_file
-                    .as_deref()
-                    .unwrap_or(DEFAULT_BRIDGE)
-                    .trim_matches('/'),
+fn injection_targets(config: &AppConfig, app: &InstalledApp) -> Result<Vec<InjectionTarget>> {
+    let executable_dir = app.path.join("Contents/MacOS");
+    let mut targets = Vec::new();
+    match config.inject_file.as_deref() {
+        Some(file) => {
+            let binary = app
+                .path
+                .join(
+                    config
+                        .bridge_file
+                        .as_deref()
+                        .unwrap_or(DEFAULT_BRIDGE)
+                        .trim_matches('/'),
+                )
+                .join(file);
+            targets.push(InjectionTarget {
+                binary,
+                executable_dir,
+            });
+        }
+        None => {
+            let executable = app
+                .executable
+                .as_deref()
+                .filter(|executable| !executable.is_empty())
+                .with_context(|| {
+                    format!(
+                        "{} 缺少 CFBundleExecutable，无法确定注入目标",
+                        app.path.join("Contents/Info.plist").display()
+                    )
+                })?;
+            targets.push(InjectionTarget {
+                binary: executable_dir.join(executable),
+                executable_dir,
+            });
+        }
+    }
+    for helper in config
+        .helper_file
+        .as_ref()
+        .into_iter()
+        .flat_map(config::StringList::values)
+    {
+        let binary = app.path.join(helper.trim_matches('/'));
+        let executable_dir = binary
+            .parent()
+            .expect("辅助注入目标位于应用目录内")
+            .to_path_buf();
+        targets.push(InjectionTarget {
+            binary,
+            executable_dir,
+        });
+    }
+    targets.sort_by(|left, right| left.binary.cmp(&right.binary));
+    targets.dedup_by(|left, right| left.binary == right.binary);
+
+    Ok(targets)
+}
+
+fn payload_plan(
+    config: &AppConfig,
+    app: &InstalledApp,
+    targets: &[InjectionTarget],
+    dylib_name: &str,
+) -> Result<Vec<Payload>> {
+    let copy_to_target = config.need_copy_to_app_dir.unwrap_or(false);
+    let mut payloads = BTreeMap::new();
+    for target in targets {
+        let payload_dir = if copy_to_target {
+            target.binary.parent().expect("注入目标位于应用目录内")
+        } else {
+            &target.executable_dir
+        };
+        let destination = payload_dir.join(dylib_name);
+        let q = target.executable_dir.join("q");
+        let link_target = payload_link_target(&app.path, &target.executable_dir, &destination)?;
+        payloads.entry((q, destination)).or_insert(link_target);
+    }
+
+    Ok(payloads
+        .into_iter()
+        .map(|((q, destination), link_target)| Payload {
+            q,
+            destination,
+            link_target,
+        })
+        .collect())
+}
+
+fn payload_link_target(app: &Path, executable_dir: &Path, destination: &Path) -> Result<PathBuf> {
+    let from = executable_dir.strip_prefix(app).with_context(|| {
+        format!(
+            "注入目录 {} 不在应用 {} 内",
+            executable_dir.display(),
+            app.display()
+        )
+    })?;
+    let to = destination.strip_prefix(app).with_context(|| {
+        format!(
+            "注入库 {} 不在应用 {} 内",
+            destination.display(),
+            app.display()
+        )
+    })?;
+    let shared = from
+        .components()
+        .zip(to.components())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in from.components().skip(shared) {
+        relative.push("..");
+    }
+    for component in to.components().skip(shared) {
+        relative.push(component.as_os_str());
+    }
+
+    Ok(relative)
+}
+
+fn prepare_payloads(source: &Path, payloads: &[Payload]) -> Result<()> {
+    for payload in payloads {
+        fs::copy(source, &payload.destination)
+            .with_context(|| format!("复制注入库到 {}", payload.destination.display()))?;
+        match fs::symlink_metadata(&payload.q) {
+            Ok(_) => fs::remove_file(&payload.q)
+                .with_context(|| format!("删除旧注入链接 {}", payload.q.display()))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("检查注入链接 {}", payload.q.display()))
+            }
+        }
+        std::os::unix::fs::symlink(&payload.link_target, &payload.q).with_context(|| {
+            format!(
+                "创建注入链接 {} -> {}",
+                payload.q.display(),
+                payload.link_target.display()
             )
-            .join(file),
-    )
+        })?;
+    }
+
+    Ok(())
 }
 
 fn ensure_not_mas(app: &InstalledApp) -> Result<()> {
@@ -95,7 +236,7 @@ pub fn list() -> Result<()> {
     let installed = apps::scan_installed_apps()?;
     println!("{:<45} {:<10} 注入方式", "bundleId", "已装");
     for entry in &cached.config.app_list {
-        for pattern in entry.package_name.patterns() {
+        for pattern in entry.package_name.values() {
             if !pattern.contains('*') && !pattern.contains('-') {
                 let is_installed = installed.iter().any(|app| app.bundle_id == *pattern);
                 let method = if entry.keygen == Some(true) {
@@ -207,60 +348,35 @@ fn inject_app_inner(bundle_id: &str) -> Result<()> {
     }
     let dylib_source = config::find_dylib_source()?;
     let dylib_name = config.dylib_select.as_deref().unwrap_or("CoreInject.dylib");
-    let copy_dylib = config.need_copy_to_app_dir.unwrap_or(false);
-    let targets = if let Some(target) = injection_target(&config, &app) {
-        vec![target]
-    } else {
-        let main = app.path.join("Contents/MacOS");
-        let mut targets = Vec::new();
-        for entry in
-            fs::read_dir(&main).with_context(|| format!("读取注入目标目录 {}", main.display()))?
-        {
-            let path = entry?.path();
-            if path.is_file()
-                && path.extension() != Some(OsStr::new("backup"))
-                && !(copy_dylib && path.file_name() == Some(OsStr::new(dylib_name)))
-            {
-                targets.push(path);
-            }
-        }
-        if targets.is_empty() {
-            bail!("{} 里没有可注入的二进制", main.display());
-        }
-        targets.sort();
-        targets
-    };
+    let targets = injection_targets(&config, &app)?;
+    let payloads = payload_plan(&config, &app, &targets, dylib_name)?;
+    let preflight: Vec<PathBuf> = targets
+        .iter()
+        .map(|target| target.binary.clone())
+        .chain(
+            payloads
+                .iter()
+                .flat_map(|payload| [payload.destination.clone(), payload.q.clone()]),
+        )
+        .collect();
 
-    if !elevate::is_root() && requires_elevation(&app, &targets) {
+    if !elevate::is_root() && requires_elevation(&app, &preflight) {
         println!("{} 需要管理员权限才能写入", app.path.display());
 
         return elevate::run_elevated();
     }
     println!("注入 {} ...", app.path.display());
+    prepare_payloads(&dylib_source, &payloads)?;
     for target in &targets {
-        let mut backup_name = target.as_os_str().to_owned();
+        let mut backup_name = target.binary.as_os_str().to_owned();
         backup_name.push(".backup");
         let backup = PathBuf::from(backup_name);
         if !backup.exists() {
-            fs::copy(target, &backup)
-                .with_context(|| format!("备份 {} 到 {}", target.display(), backup.display()))?;
+            fs::copy(&target.binary, &backup).with_context(|| {
+                format!("备份 {} 到 {}", target.binary.display(), backup.display())
+            })?;
         }
-        let copied_dylib = if copy_dylib {
-            let destination = target
-                .parent()
-                .expect("注入目标位于应用目录内")
-                .join(dylib_name);
-            fs::copy(&dylib_source, &destination)
-                .with_context(|| format!("复制注入库到 {}", destination.display()))?;
-            Some(destination)
-        } else {
-            None
-        };
-        let load_path = match &copied_dylib {
-            Some(path) => path.to_str().context("注入库路径不是 UTF-8")?,
-            None => INJECT_REF,
-        };
-        macho::patch_binary(target, load_path, config.link_ability.as_deref())?;
+        macho::patch_binary(&target.binary, INJECT_REF, config.link_ability.as_deref())?;
     }
     if config.no_sign_target != Some(true) {
         let entitlements =
@@ -272,12 +388,126 @@ fn inject_app_inner(bundle_id: &str) -> Result<()> {
         )?;
     }
     for target in targets {
-        println!("已注入: {}", target.display());
+        println!("已注入: {}", target.binary.display());
     }
     signing::reset_tcc(&config, bundle_id)?;
     println!("完成");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{injection_targets, payload_plan, prepare_payloads, InstalledApp};
+    use crate::inject::config::AppConfig;
+    use serde_json::json;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn config(value: serde_json::Value) -> AppConfig {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn app(path: PathBuf, executable: Option<&str>) -> InstalledApp {
+        InstalledApp {
+            bundle_id: "com.proxyman.NSProxy".into(),
+            name: "Proxyman".into(),
+            version: "1.0".into(),
+            executable: executable.map(str::to_owned),
+            path,
+        }
+    }
+
+    #[test]
+    fn plans_main_and_configured_helper_without_scanning_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_path = dir.path().join("Proxyman.app");
+        let macos = app_path.join("Contents/MacOS");
+        let main = macos.join("Proxyman");
+        let mcp_server = macos.join("mcp-server");
+        let cli = macos.join("proxyman-cli");
+        let helper =
+            app_path.join("Contents/Library/LaunchServices/com.proxyman.NSProxy.HelperTool");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        for binary in [&main, &mcp_server, &cli, &helper] {
+            fs::write(binary, b"binary").unwrap();
+        }
+        let config = config(json!({
+            "packageName": "com.proxyman.NSProxy",
+            "helperFile": "/Contents/Library/LaunchServices/com.proxyman.NSProxy.HelperTool"
+        }));
+        let app = app(app_path, Some("Proxyman"));
+
+        let targets = injection_targets(&config, &app).unwrap();
+        let binaries: Vec<&Path> = targets
+            .iter()
+            .map(|target| target.binary.as_path())
+            .collect();
+
+        assert_eq!(binaries, vec![helper.as_path(), main.as_path()]);
+    }
+
+    #[test]
+    fn prepares_default_payload_and_replaces_existing_q() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_path = dir.path().join("Example.app");
+        let macos = app_path.join("Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        let source = dir.path().join("source.dylib");
+        fs::write(&source, b"CoreInject test bytes").unwrap();
+        let config = config(json!({"packageName": "org.example.app"}));
+        let app = app(app_path, Some("Example"));
+        let targets = injection_targets(&config, &app).unwrap();
+        let payloads = payload_plan(&config, &app, &targets, "CoreInject.dylib").unwrap();
+
+        prepare_payloads(&source, &payloads).unwrap();
+        prepare_payloads(&source, &payloads).unwrap();
+
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(
+            fs::read(&payloads[0].destination).unwrap(),
+            b"CoreInject test bytes"
+        );
+        assert_eq!(
+            fs::read_link(&payloads[0].q).unwrap(),
+            Path::new("CoreInject.dylib")
+        );
+    }
+
+    #[test]
+    fn plans_relative_q_for_custom_framework_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_path = dir.path().join("Example.app");
+        let macos = app_path.join("Contents/MacOS");
+        let frameworks = app_path.join("Contents/Frameworks");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&frameworks).unwrap();
+        let source = dir.path().join("source.dylib");
+        fs::write(&source, b"CoreInject test bytes").unwrap();
+        let config = config(json!({
+            "packageName": "org.example.app",
+            "injectFile": "Bridge",
+            "needCopyToAppDir": true
+        }));
+        let app = app(app_path, Some("Example"));
+        let targets = injection_targets(&config, &app).unwrap();
+        let payloads = payload_plan(&config, &app, &targets, "CoreInject.dylib").unwrap();
+
+        prepare_payloads(&source, &payloads).unwrap();
+
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].q, macos.join("q"));
+        assert_eq!(payloads[0].destination, frameworks.join("CoreInject.dylib"));
+        assert_eq!(
+            payloads[0].link_target,
+            Path::new("../Frameworks/CoreInject.dylib")
+        );
+        assert_eq!(
+            fs::read_link(&payloads[0].q).unwrap(),
+            Path::new("../Frameworks/CoreInject.dylib")
+        );
+    }
 }
 
 pub fn restore_app(bundle_id: &str) -> Result<()> {
@@ -291,8 +521,8 @@ fn restore_app_inner(bundle_id: &str) -> Result<()> {
         app.path.join("Contents/Frameworks"),
         app.path.join("Contents/MacOS"),
     ];
-    if let Some(target) = injection_target(&config, &app) {
-        let directory = target.parent().expect("注入目标位于应用目录内");
+    for target in injection_targets(&config, &app)? {
+        let directory = target.binary.parent().expect("注入目标位于应用目录内");
         if !directories.iter().any(|path| path == directory) {
             directories.push(directory.to_path_buf());
         }
