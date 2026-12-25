@@ -1,41 +1,149 @@
-[package]
-name = "qiuchenly-cli"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+authors = ["mzwing"]
+description = "A CLI reimplementation of the Qiuchenly App Store, written in Rust"
+repository = "https://github.com/MZWNET/qiuchenly_cli"
+publish = false
 
-[[bin]]
-name = "qiuchenly"
-path = "src/main.rs"
-
-[dependencies]
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
-reqwest = { version = "0.13", features = ["json", "query", "rustls"], default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process"] }
+dialoguer = { version = "0.12", default-features = false }
+dirs = "7"
+globset = "0.4"
+goblin = { version = "0.10", default-features = false, features = ["mach32", "mach64", "endian_fd", "std"] }
+lzma-rs = "0.3"
+percent-encoding = "2"
+plist = "1"
+rand = "0.10"
+regex = "1.13"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+roxmltree = "0.21"
+rpassword = "7"
+rsa = "0.10"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-anyhow = "1"
-dirs = "7"
-base64 = "0.23"
 sha2 = "0.11"
-rsa = "0.10"
-rand = "0.10"
-libc = "0.2"
-plist = "1"
-rpassword = "7"
 tempfile = "3"
-walkdir = "2"
-regex = "1.13"
-globset = "0.4"
-percent-encoding = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process"] }
 version-compare = "0.2"
-goblin = "0.10"
-dialoguer = { version = "0.12", default-features = false }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-roxmltree = "0.21"
+walkdir = "2"
 zip = { version = "9", default-features = false, features = ["deflate", "lzma"] }
-lzma-rs = "0.3"
-rusqlite = { version = "0.43", features = ["bundled"] }
+
+qiuchenly-adobe = { path = "crates/qiuchenly-adobe" }
+qiuchenly-core = { path = "crates/qiuchenly-core" }
+qiuchenly-inject = { path = "crates/qiuchenly-inject" }
+qiuchenly-store = { path = "crates/qiuchenly-store" }
+qiuchenly-uninstall = { path = "crates/qiuchenly-uninstall" }
+
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
-strip = true
+codegen-units = 1
 lto = true
+panic = "abort"
+strip = "symbols"
+
+[workspace.lints.rust]
+ambiguous_negative_literals = "warn"
+closure_returning_async_block = "warn"
+deref_into_dyn_supertrait = "warn"
+ffi_unwind_calls = "warn"
+future_incompatible = { level = "warn", priority = -1 }
+let_underscore = { level = "warn", priority = -1 }
+linker_info = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+missing_abi = "warn"
+missing_copy_implementations = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+missing_unsafe_on_extern = "deny"
+non_ascii_idents = "deny"
+nonstandard_style = { level = "warn", priority = -1 }
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+refining_impl_trait = { level = "warn", priority = -1 }
+rust_2018_idioms = { level = "warn", priority = -1 }
+rust_2024_compatibility = { level = "warn", priority = -1 }
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unnameable_types = "warn"
+unreachable_pub = "warn"
+unsafe_attr_outside_unsafe = "deny"
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused = { level = "warn", priority = -1 }
+unused_crate_dependencies = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.rustdoc]
+all = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+as_underscore = "warn"
+assertions_on_result_states = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+deref_by_slicing = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+enum_glob_use = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+missing_assert_message = "warn"
+multiple_unsafe_ops_per_block = "warn"
+mutex_atomic = "warn"
+# Transitive dependencies pull duplicate versions of getrandom, syn, and windows-sys
+multiple_crate_versions = "allow"
+needless_for_each = "warn"
+needless_raw_strings = "warn"
+pointer_format = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+# Conflicts with rustc unreachable_pub for crate-internal items in private modules
+redundant_pub_crate = "allow"
+redundant_type_annotations = "warn"
+ref_option = "warn"
+renamed_function_params = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+same_name_method = "warn"
+semicolon_outside_block = "warn"
+str_to_string = "warn"
+string_add = "warn"
+tests_outside_test_module = "warn"
+todo = "warn"
+try_err = "warn"
+undocumented_unsafe_blocks = "deny"
+uninhabited_references = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unneeded_field_pattern = "warn"
+unseparated_literal_suffix = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"
+wildcard_imports = "warn"
+wrong_self_convention = "warn"

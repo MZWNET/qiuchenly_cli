@@ -1,0 +1,23 @@
+[package]
+name = "qiuchenly-inject"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Hayaku injection configuration, Mach-O load-command patching, ad-hoc signing, and privilege elevation for qiuchenly-cli"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+goblin.workspace = true
+qiuchenly-core.workspace = true
+qiuchenly-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+plist.workspace = true
+
+[lints]
+workspace = true

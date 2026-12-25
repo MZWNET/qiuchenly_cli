@@ -1,0 +1,27 @@
+[package]
+name = "qiuchenly-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "qiuchenly"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+qiuchenly-adobe.workspace = true
+qiuchenly-core.workspace = true
+qiuchenly-inject.workspace = true
+qiuchenly-store.workspace = true
+qiuchenly-uninstall.workspace = true
+reqwest.workspace = true
+rpassword.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

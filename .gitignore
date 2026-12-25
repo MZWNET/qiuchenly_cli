@@ -2,7 +2,9 @@
 .devenv*
 devenv.local.nix
 devenv.local.yaml
+.pre-commit-config.yaml
 .mcp.json
 .agents/plugins/devenv
 *.dmg
-result*
+/result
+/result-*

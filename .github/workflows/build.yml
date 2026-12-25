@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
 
@@ -42,7 +42,7 @@ jobs:
           cache-on-failure: true
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked -p qiuchenly-cli --target ${{ matrix.target }}
 
       - name: Package
         shell: bash

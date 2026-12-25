@@ -1,0 +1,29 @@
+[package]
+name = "qiuchenly-uninstall"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Uninstall engine, orphan scanner, history log, and Hayaku rule loader for qiuchenly-cli"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dialoguer.workspace = true
+dirs.workspace = true
+globset.workspace = true
+plist.workspace = true
+qiuchenly-core.workspace = true
+qiuchenly-store.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

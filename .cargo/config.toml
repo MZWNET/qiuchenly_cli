@@ -1,0 +1,21 @@
+[unstable]
+checksum-freshness = true
+fine-grain-locking = true
+gc = true
+profile-hint-mostly-unused = true
+profile-rustflags = true
+rustc-unicode = true
+rustdoc-depinfo = true
+rustdoc-mergeable-info = true
+
+[build]
+rustflags = ["-Z", "unstable-options", "--jobs-frontend=0", "-Z", "on-broken-pipe=kill"]
+
+[profile.dev]
+rustflags = ["-Z", "share-generics=y"]
+
+[profile.release]
+rustflags = ["-Z", "mir-opt-level=3", "-Z", "inline-mir=yes"]
+
+[profile.bench]
+rustflags = ["-Z", "mir-opt-level=3", "-Z", "inline-mir=yes"]

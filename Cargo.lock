@@ -1248,36 +1248,110 @@ dependencies = [
 ]
 
 [[package]]
-name = "qiuchenly-cli"
+name = "qiuchenly-adobe"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "base64",
  "chrono",
- "clap",
- "dialoguer",
- "dirs",
- "globset",
- "goblin",
- "libc",
  "lzma-rs",
- "percent-encoding",
  "plist",
- "rand",
- "regex",
+ "qiuchenly-core",
  "reqwest",
  "roxmltree",
- "rpassword",
- "rsa",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "thiserror",
  "tokio",
  "version-compare",
  "walkdir",
  "zip",
+]
+
+[[package]]
+name = "qiuchenly-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "qiuchenly-adobe",
+ "qiuchenly-core",
+ "qiuchenly-inject",
+ "qiuchenly-store",
+ "qiuchenly-uninstall",
+ "reqwest",
+ "rpassword",
+ "tokio",
+]
+
+[[package]]
+name = "qiuchenly-core"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "percent-encoding",
+ "plist",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "walkdir",
+]
+
+[[package]]
+name = "qiuchenly-inject"
+version = "0.1.0"
+dependencies = [
+ "goblin",
+ "plist",
+ "qiuchenly-core",
+ "qiuchenly-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "qiuchenly-store"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "percent-encoding",
+ "qiuchenly-core",
+ "rand",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "version-compare",
+]
+
+[[package]]
+name = "qiuchenly-uninstall"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dialoguer",
+ "dirs",
+ "globset",
+ "plist",
+ "qiuchenly-core",
+ "qiuchenly-store",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "walkdir",
 ]
 
 [[package]]

@@ -25,7 +25,7 @@ brew install aria2
 - Installing from source requires the Rust toolchain. The resulting binary is `qiuchenly`:
 
 ```sh
-cargo install --path .
+cargo install --path crates/qiuchenly-cli
 ```
 
 - Automated builds are also available via GitHub Actions.

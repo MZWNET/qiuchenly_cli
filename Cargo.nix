@@ -38,27 +38,65 @@ rec {
   # "public" attributes that we attempt to keep stable with new versions of crate2nix.
   #
 
-  rootCrate = rec {
-    packageId = "qiuchenly-cli";
 
-    # Use this attribute to refer to the derivation building your root crate package.
-    # You can override the features with rootCrate.build.override { features = [ "default" "feature1" ... ]; }.
-    build = internal.buildRustCrateWithFeatures {
-      inherit packageId;
-    };
-
-    # Debug support which might change between releases.
-    # File a bug if you depend on any for non-debug work!
-    debug = internal.debugCrate { inherit packageId; };
-  };
   # Refer your crate build derivation by name here.
   # You can override the features with
   # workspaceMembers."${crateName}".build.override { features = [ "default" "feature1" ... ]; }.
   workspaceMembers = {
+    "qiuchenly-adobe" = rec {
+      packageId = "qiuchenly-adobe";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "qiuchenly-adobe";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
     "qiuchenly-cli" = rec {
       packageId = "qiuchenly-cli";
       build = internal.buildRustCrateWithFeatures {
         packageId = "qiuchenly-cli";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
+    "qiuchenly-core" = rec {
+      packageId = "qiuchenly-core";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "qiuchenly-core";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
+    "qiuchenly-inject" = rec {
+      packageId = "qiuchenly-inject";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "qiuchenly-inject";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
+    "qiuchenly-store" = rec {
+      packageId = "qiuchenly-store";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "qiuchenly-store";
+      };
+
+      # Debug support which might change between releases.
+      # File a bug if you depend on any for non-debug work!
+      debug = internal.debugCrate { inherit packageId; };
+    };
+    "qiuchenly-uninstall" = rec {
+      packageId = "qiuchenly-uninstall";
+      build = internal.buildRustCrateWithFeatures {
+        packageId = "qiuchenly-uninstall";
       };
 
       # Debug support which might change between releases.
@@ -1981,7 +2019,7 @@ rec {
           "std" = [ "alloc" "scroll/std" ];
           "te" = [ "alloc" "endian_fd" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "archive" "default" "elf32" "elf64" "endian_fd" "log" "mach32" "mach64" "pe32" "pe64" "std" "te" ];
+        resolvedDefaultFeatures = [ "alloc" "archive" "endian_fd" "log" "mach32" "mach64" "std" ];
       };
       "hashbrown" = rec {
         crateName = "hashbrown";
@@ -3268,7 +3306,7 @@ rec {
           "default" = [ "std" "general" "errno" ];
           "rustc-dep-of-std" = [ "core" "no_std" ];
         };
-        resolvedDefaultFeatures = [ "auxvec" "elf" "errno" "general" "ioctl" "no_std" ];
+        resolvedDefaultFeatures = [ "auxvec" "elf" "errno" "general" "ioctl" "no_std" "prctl" ];
       };
       "litemap" = rec {
         crateName = "litemap";
@@ -3771,27 +3809,16 @@ rec {
         };
         resolvedDefaultFeatures = [ "default" "proc-macro" ];
       };
-      "qiuchenly-cli" = rec {
-        crateName = "qiuchenly-cli";
+      "qiuchenly-adobe" = rec {
+        crateName = "qiuchenly-adobe";
         version = "0.1.0";
-        edition = "2021";
-        crateBin = [
-          {
-            name = "qiuchenly";
-            path = "src/main.rs";
-            requiredFeatures = [ ];
-          }
+        edition = "2024";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-adobe; };
+        libName = "qiuchenly_adobe";
+        authors = [
+          "mzwing"
         ];
-        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./.; };
         dependencies = [
-          {
-            name = "anyhow";
-            packageId = "anyhow";
-          }
-          {
-            name = "base64";
-            packageId = "base64";
-          }
           {
             name = "chrono";
             packageId = "chrono";
@@ -3799,50 +3826,16 @@ rec {
             features = [ "clock" "std" ];
           }
           {
-            name = "clap";
-            packageId = "clap";
-            features = [ "derive" ];
-          }
-          {
-            name = "dialoguer";
-            packageId = "dialoguer";
-            usesDefaultFeatures = false;
-          }
-          {
-            name = "dirs";
-            packageId = "dirs";
-          }
-          {
-            name = "globset";
-            packageId = "globset";
-          }
-          {
-            name = "goblin";
-            packageId = "goblin";
-          }
-          {
-            name = "libc";
-            packageId = "libc";
-          }
-          {
             name = "lzma-rs";
             packageId = "lzma-rs";
-          }
-          {
-            name = "percent-encoding";
-            packageId = "percent-encoding";
           }
           {
             name = "plist";
             packageId = "plist";
           }
           {
-            name = "rand";
-            packageId = "rand";
-          }
-          {
-            name = "regex";
-            packageId = "regex";
+            name = "qiuchenly-core";
+            packageId = "qiuchenly-core";
           }
           {
             name = "reqwest";
@@ -3853,14 +3846,6 @@ rec {
           {
             name = "roxmltree";
             packageId = "roxmltree";
-          }
-          {
-            name = "rpassword";
-            packageId = "rpassword";
-          }
-          {
-            name = "rsa";
-            packageId = "rsa";
           }
           {
             name = "rusqlite";
@@ -3877,12 +3862,12 @@ rec {
             packageId = "serde_json";
           }
           {
-            name = "sha2";
-            packageId = "sha2";
-          }
-          {
             name = "tempfile";
             packageId = "tempfile";
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror";
           }
           {
             name = "tokio";
@@ -3902,6 +3887,329 @@ rec {
             packageId = "zip";
             usesDefaultFeatures = false;
             features = [ "deflate" "lzma" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "sha2";
+            packageId = "sha2";
+          }
+        ];
+
+      };
+      "qiuchenly-cli" = rec {
+        crateName = "qiuchenly-cli";
+        version = "0.1.0";
+        edition = "2024";
+        crateBin = [
+          {
+            name = "qiuchenly";
+            path = "src/main.rs";
+            requiredFeatures = [ ];
+          }
+        ];
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-cli; };
+        authors = [
+          "mzwing"
+        ];
+        dependencies = [
+          {
+            name = "anyhow";
+            packageId = "anyhow";
+          }
+          {
+            name = "clap";
+            packageId = "clap";
+            features = [ "derive" ];
+          }
+          {
+            name = "qiuchenly-adobe";
+            packageId = "qiuchenly-adobe";
+          }
+          {
+            name = "qiuchenly-core";
+            packageId = "qiuchenly-core";
+          }
+          {
+            name = "qiuchenly-inject";
+            packageId = "qiuchenly-inject";
+          }
+          {
+            name = "qiuchenly-store";
+            packageId = "qiuchenly-store";
+          }
+          {
+            name = "qiuchenly-uninstall";
+            packageId = "qiuchenly-uninstall";
+          }
+          {
+            name = "reqwest";
+            packageId = "reqwest";
+            usesDefaultFeatures = false;
+            features = [ "json" "query" "rustls" ];
+          }
+          {
+            name = "rpassword";
+            packageId = "rpassword";
+          }
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "macros" "rt-multi-thread" "process" ];
+          }
+        ];
+
+      };
+      "qiuchenly-core" = rec {
+        crateName = "qiuchenly-core";
+        version = "0.1.0";
+        edition = "2024";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-core; };
+        libName = "qiuchenly_core";
+        authors = [
+          "mzwing"
+        ];
+        dependencies = [
+          {
+            name = "dirs";
+            packageId = "dirs";
+          }
+          {
+            name = "percent-encoding";
+            packageId = "percent-encoding";
+          }
+          {
+            name = "plist";
+            packageId = "plist";
+          }
+          {
+            name = "reqwest";
+            packageId = "reqwest";
+            usesDefaultFeatures = false;
+            features = [ "json" "query" "rustls" ];
+          }
+          {
+            name = "rustix";
+            packageId = "rustix";
+            usesDefaultFeatures = false;
+            features = [ "fs" "process" "std" ];
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
+          {
+            name = "sha2";
+            packageId = "sha2";
+          }
+          {
+            name = "tempfile";
+            packageId = "tempfile";
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror";
+          }
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [ "macros" "rt-multi-thread" "process" ];
+          }
+          {
+            name = "walkdir";
+            packageId = "walkdir";
+          }
+        ];
+
+      };
+      "qiuchenly-inject" = rec {
+        crateName = "qiuchenly-inject";
+        version = "0.1.0";
+        edition = "2024";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-inject; };
+        libName = "qiuchenly_inject";
+        authors = [
+          "mzwing"
+        ];
+        dependencies = [
+          {
+            name = "goblin";
+            packageId = "goblin";
+            usesDefaultFeatures = false;
+            features = [ "mach32" "mach64" "endian_fd" "std" ];
+          }
+          {
+            name = "qiuchenly-core";
+            packageId = "qiuchenly-core";
+          }
+          {
+            name = "qiuchenly-store";
+            packageId = "qiuchenly-store";
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
+          {
+            name = "tempfile";
+            packageId = "tempfile";
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror";
+          }
+        ];
+        devDependencies = [
+          {
+            name = "plist";
+            packageId = "plist";
+          }
+        ];
+
+      };
+      "qiuchenly-store" = rec {
+        crateName = "qiuchenly-store";
+        version = "0.1.0";
+        edition = "2024";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-store; };
+        libName = "qiuchenly_store";
+        authors = [
+          "mzwing"
+        ];
+        dependencies = [
+          {
+            name = "base64";
+            packageId = "base64";
+          }
+          {
+            name = "percent-encoding";
+            packageId = "percent-encoding";
+          }
+          {
+            name = "qiuchenly-core";
+            packageId = "qiuchenly-core";
+          }
+          {
+            name = "rand";
+            packageId = "rand";
+          }
+          {
+            name = "reqwest";
+            packageId = "reqwest";
+            usesDefaultFeatures = false;
+            features = [ "json" "query" "rustls" ];
+          }
+          {
+            name = "rsa";
+            packageId = "rsa";
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
+          {
+            name = "sha2";
+            packageId = "sha2";
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror";
+          }
+          {
+            name = "version-compare";
+            packageId = "version-compare";
+          }
+        ];
+
+      };
+      "qiuchenly-uninstall" = rec {
+        crateName = "qiuchenly-uninstall";
+        version = "0.1.0";
+        edition = "2024";
+        src = lib.cleanSourceWith { filter = sourceFilter;  src = ./crates/qiuchenly-uninstall; };
+        libName = "qiuchenly_uninstall";
+        authors = [
+          "mzwing"
+        ];
+        dependencies = [
+          {
+            name = "chrono";
+            packageId = "chrono";
+            usesDefaultFeatures = false;
+            features = [ "clock" "std" ];
+          }
+          {
+            name = "dialoguer";
+            packageId = "dialoguer";
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "dirs";
+            packageId = "dirs";
+          }
+          {
+            name = "globset";
+            packageId = "globset";
+          }
+          {
+            name = "plist";
+            packageId = "plist";
+          }
+          {
+            name = "qiuchenly-core";
+            packageId = "qiuchenly-core";
+          }
+          {
+            name = "qiuchenly-store";
+            packageId = "qiuchenly-store";
+          }
+          {
+            name = "regex";
+            packageId = "regex";
+          }
+          {
+            name = "rustix";
+            packageId = "rustix";
+            usesDefaultFeatures = false;
+            features = [ "fs" "process" "std" ];
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror";
+          }
+          {
+            name = "walkdir";
+            packageId = "walkdir";
+          }
+        ];
+        devDependencies = [
+          {
+            name = "tempfile";
+            packageId = "tempfile";
           }
         ];
 
@@ -5190,7 +5498,7 @@ rec {
           "thread" = [ "linux-raw-sys/prctl" ];
           "use-libc" = [ "libc_errno" "libc" ];
         };
-        resolvedDefaultFeatures = [ "alloc" "default" "fs" "std" ];
+        resolvedDefaultFeatures = [ "alloc" "default" "fs" "process" "std" ];
       };
       "rustls" = rec {
         crateName = "rustls";

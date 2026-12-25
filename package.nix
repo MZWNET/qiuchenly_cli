@@ -4,6 +4,15 @@
   makeWrapper,
   aria2,
 }: let
+  workspaceCrates = builtins.attrNames cargoNix.workspaceMembers;
+  workspaceSrc = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./Cargo.lock
+      ./Cargo.toml
+      ./crates
+    ];
+  };
   cargoNix = import ./Cargo.nix {
     inherit pkgs;
     defaultCrateOverrides =
@@ -12,21 +21,21 @@
         # The system aws-lc and SQLite break the build, so keep the vendored ones
         aws-lc-sys = _: {};
         libsqlite3-sys = _: {};
-        qiuchenly-cli = _: {
-          src = lib.fileset.toSource {
-            root = ./.;
-            fileset = lib.fileset.unions [
-              ./Cargo.lock
-              ./Cargo.toml
-              ./src
-            ];
-          };
-        };
-      };
+      }
+      // lib.genAttrs workspaceCrates (
+        name: attrs:
+          {
+            RUSTC_BOOTSTRAP = 1;
+            src = "${workspaceSrc}/crates/${name}";
+          }
+          // lib.optionalAttrs (name == "qiuchenly-cli") {
+            extraRustcOpts = (attrs.extraRustcOpts or []) ++ ["-Zon-broken-pipe=kill"];
+          }
+      );
   };
 in
-  cargoNix.rootCrate.build.overrideAttrs (old: {
-    name = "qiuchenly-cli-${(lib.importTOML ./Cargo.toml).package.version}";
+  cargoNix.workspaceMembers."qiuchenly-cli".build.overrideAttrs (old: {
+    name = "qiuchenly-cli-${(lib.importTOML ./Cargo.toml).workspace.package.version}";
 
     # buildRustCrate's split "lib" output and the binary reference each other, a cycle Nix rejects
     outputs = ["out"];

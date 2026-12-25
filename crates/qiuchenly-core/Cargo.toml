@@ -1,0 +1,25 @@
+[package]
+name = "qiuchenly-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Shared configuration, macOS bundle and archive helpers, and download utilities for qiuchenly-cli"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dirs.workspace = true
+percent-encoding.workspace = true
+plist.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
+
+[lints]
+workspace = true
