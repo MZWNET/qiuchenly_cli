@@ -8,17 +8,10 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = {nixpkgs, ...}: let
-    forAllSystems = nixpkgs.lib.genAttrs [
-      "x86_64-linux"
-      "aarch64-linux"
-      # x86_64-darwin: dropped by nixpkgs 26.11
-      "aarch64-darwin"
-    ];
-  in {
-    packages = forAllSystems (system: {
-      default = nixpkgs.legacyPackages.${system}.callPackage ./package.nix {};
-    });
+  outputs = {nixpkgs, ...}: {
+    # x86_64-darwin: dropped by nixpkgs 26.11
+    packages.aarch64-darwin.default =
+      nixpkgs.legacyPackages.aarch64-darwin.callPackage ./package.nix {};
 
     overlays.default = final: _prev: {
       qiuchenly-cli = final.callPackage ./package.nix {};

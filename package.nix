@@ -59,5 +59,6 @@ in
         description = "A CLI reimplementation of the Qiuchenly App Store, written in Rust";
         homepage = "https://github.com/MZWNET/qiuchenly_cli";
         mainProgram = "qiuchenly";
+        platforms = lib.platforms.darwin;
       };
   })
