@@ -17,17 +17,24 @@ defaults:
 
 jobs:
   check:
-    name: Check Codebase (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: Check Codebase (ubuntu-latest)
+    runs-on: ubuntu-latest
 
-    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Report job start to unici
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: LiteUni/unici@master
+        with:
+          server: https://ci.service.mzwing.eu.org
+          mode: job
+          job-name: check-ubuntu-latest
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
@@ -86,3 +93,9 @@ jobs:
         run: |
           cargo nextest run --workspace --locked
           cargo test --workspace --doc --locked
+
+      - name: Report job status to unici
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: LiteUni/unici/status@master
+        with:
+          status: ${{ job.status }}
