@@ -20,6 +20,67 @@ const MAX_SUBSCRIPTIONS: usize = 50;
 // either compiled rules or version/rules source DSL documents.
 const DEFAULT_RULES: &str = include_str!("hayaku.json");
 
+/// Summary of the active uninstall rules document.
+#[derive(Debug, Clone)]
+pub struct RulesSummary {
+    /// Origin label recorded for the active rules document (for example, `"builtin"`, `"server"`,
+    /// or `"local"`).
+    pub source_label: String,
+    /// Document version string from `version`.
+    pub version: String,
+    /// Number of compiled Hayaku path rules in the document.
+    pub compiled_count: usize,
+    /// Number of source DSL rules in the document.
+    pub source_count: usize,
+    /// Number of global skip paths declared under `protection.skipPaths`.
+    pub skip_path_count: usize,
+    /// Number of vendor official uninstaller declarations.
+    pub official_uninstaller_count: usize,
+    /// Preview entries drawn from the front of the document's rule list.
+    pub preview: Vec<RuleSummaryEntry>,
+    /// Total number of rules in the document.
+    pub total_rules: usize,
+}
+
+/// Compact preview entry for a compiled or source DSL rule.
+#[derive(Debug, Clone)]
+pub enum RuleSummaryEntry {
+    /// Compiled Hayaku directory-walk rule.
+    Compiled {
+        /// Root path scanned by the rule.
+        path: String,
+        /// Maximum traversal depth for the rule.
+        deep: i64,
+        /// Number of filters attached to the rule.
+        filter_count: usize,
+    },
+    /// Source DSL rule.
+    Source {
+        /// Rule category string (such as `"cache"` or `"protect"`).
+        kind: &'static str,
+        /// Human-readable rule title.
+        title: String,
+        /// Optional official uninstaller name declared by the rule.
+        uninstaller: Option<String>,
+        /// Number of item entries inside the rule.
+        item_count: usize,
+    },
+}
+
+/// Outcome returned by [`sync`].
+#[derive(Debug, Clone)]
+pub enum RulesSyncOutcome {
+    /// Composed rules were validated and written to `path`.
+    Saved {
+        /// Destination path where `uninstall-rules.json` was written.
+        path: PathBuf,
+        /// Version string of the saved document.
+        version: String,
+    },
+    /// No subscribed rule collections exist on the server; local rules were kept.
+    NoSubscribedRuleset,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RuleDoc {
     #[serde(
@@ -29,6 +90,8 @@ pub(crate) struct RuleDoc {
     )]
     pub(crate) schema_version: Option<i64>,
     pub(crate) version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<String>,
     #[serde(default)]
     pub(crate) rules: Vec<RuleEntry>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -136,7 +199,9 @@ pub(crate) fn load_rules() -> Result<RuleDoc> {
         Ok(raw) => serde_json::from_str(&raw)
             .map_err(|source| UninstallError::ParseRulesFile { path, source })?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            serde_json::from_str(DEFAULT_RULES)?
+            let mut doc: RuleDoc = serde_json::from_str(DEFAULT_RULES)?;
+            doc.origin = Some("builtin".to_owned());
+            doc
         }
         Err(error) => {
             return Err(UninstallError::io(
@@ -173,7 +238,7 @@ pub(crate) fn expand_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn save_document(mut value: Value, version: &str, origin: &str) -> Result<()> {
+fn save_document(mut value: Value, origin: &str) -> Result<PathBuf> {
     let path = rules_path()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -185,8 +250,47 @@ fn save_document(mut value: Value, version: &str, origin: &str) -> Result<()> {
     }
     fs::write(&path, serde_json::to_string_pretty(&value)?)
         .map_err(|error| UninstallError::io(format!("写入 {} 失败", path.display()), error))?;
-    println!("规则已保存: {} (version {})", path.display(), version);
-    Ok(())
+    Ok(path)
+}
+
+fn summarize_doc(doc: &RuleDoc, preview_limit: usize) -> RulesSummary {
+    let compiled_count = doc
+        .rules
+        .iter()
+        .filter(|rule| matches!(rule, RuleEntry::Compiled(_)))
+        .count();
+    let source_count = doc.rules.len() - compiled_count;
+    let preview = doc
+        .rules
+        .iter()
+        .take(preview_limit)
+        .map(|rule| match rule {
+            RuleEntry::Compiled(rule) => RuleSummaryEntry::Compiled {
+                path: rule.path.clone(),
+                deep: rule.deep,
+                filter_count: rule.filters.len(),
+            },
+            RuleEntry::Source(rule) => RuleSummaryEntry::Source {
+                kind: rule.kind_str(),
+                title: rule.title.clone(),
+                uninstaller: rule
+                    .uninstaller
+                    .as_ref()
+                    .map(|uninstaller| uninstaller.name.clone()),
+                item_count: rule.items.len(),
+            },
+        })
+        .collect();
+    RulesSummary {
+        source_label: doc.origin.clone().unwrap_or_else(|| "local".to_owned()),
+        version: doc.version.clone(),
+        compiled_count,
+        source_count,
+        skip_path_count: doc.protection.skip_paths.len(),
+        official_uninstaller_count: doc.official_uninstallers.len(),
+        preview,
+        total_rules: doc.rules.len(),
+    }
 }
 
 /// Fetches subscribed rule collections from the store and saves the composed document locally.
@@ -195,12 +299,11 @@ fn save_document(mut value: Value, version: &str, origin: &str) -> Result<()> {
 ///
 /// Returns an error if authentication fails, the subscription count exceeds 50, the store request
 /// fails, the composed document cannot be parsed or validated, or writing the local file fails.
-pub async fn sync() -> Result<()> {
+pub async fn sync() -> Result<RulesSyncOutcome> {
     let client = Client::authenticated()?;
     let subs = client.uninstall_rule_subscriptions().await?;
     if subs.is_empty() {
-        println!("云端没有已订阅的规则合集，保留本地规则");
-        return Ok(());
+        return Ok(RulesSyncOutcome::NoSubscribedRuleset);
     }
     if subs.len() > MAX_SUBSCRIPTIONS {
         return Err(UninstallError::TooManySubscriptions { count: subs.len() });
@@ -216,49 +319,22 @@ pub async fn sync() -> Result<()> {
         .map_err(|source| UninstallError::ParseComposedRules { source })?;
     doc.validate()
         .map_err(|err| err.with_rule_context("合成的规则文档未通过校验"))?;
-    save_document(value, &doc.version, "server")
+    let path = save_document(value, "server")?;
+    Ok(RulesSyncOutcome::Saved {
+        path,
+        version: doc.version,
+    })
 }
 
-/// Prints a summary of the active uninstall rules document.
+/// Inspects the active uninstall rules document and returns a summary with up to `preview_limit`
+/// entries.
 ///
 /// # Errors
 ///
 /// Returns an error if loading or validating the active rules fails.
-pub fn show() -> Result<()> {
+pub fn inspect(preview_limit: usize) -> Result<RulesSummary> {
     let doc = load_rules()?;
-    let compiled = doc
-        .rules
-        .iter()
-        .filter(|rule| matches!(rule, RuleEntry::Compiled(_)))
-        .count();
-    let source = doc.rules.len() - compiled;
-    println!(
-        "规则版本 {}（{} 条编译规则，{} 条源码规则，{} 个保护路径）",
-        doc.version,
-        compiled,
-        source,
-        doc.protection.skip_paths.len()
-    );
-    for rule in doc.rules.iter().take(8) {
-        match rule {
-            RuleEntry::Compiled(rule) => println!(
-                "  {} (deep={}, filters={})",
-                rule.path,
-                rule.deep,
-                rule.filters.len()
-            ),
-            RuleEntry::Source(rule) => println!(
-                "  [{}] {} (items={})",
-                rule.kind_str(),
-                rule.title,
-                rule.items.len()
-            ),
-        }
-    }
-    if doc.rules.len() > 8 {
-        println!("  ... 共 {} 条", doc.rules.len());
-    }
-    Ok(())
+    Ok(summarize_doc(&doc, preview_limit))
 }
 
 /// Overwrites the local uninstall rules file with the built-in Hayaku rules document.
@@ -269,7 +345,8 @@ pub fn show() -> Result<()> {
 /// file fails.
 pub fn reset() -> Result<()> {
     let doc: RuleDoc = serde_json::from_str(DEFAULT_RULES)?;
-    save_document(serde_json::to_value(&doc)?, &doc.version, "builtin")
+    save_document(serde_json::to_value(&doc)?, "builtin")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -368,5 +445,57 @@ mod tests {
     #[test]
     fn expand_path_keeps_tilde_prefix_without_slash_literal() {
         assert_eq!(expand_path("~foo"), PathBuf::from("~foo"));
+    }
+
+    #[test]
+    fn summarizes_compiled_and_source_rules_with_limit() {
+        let doc: RuleDoc = serde_json::from_str(
+            r#"{
+                "version": "2026.11.16",
+                "origin": "server",
+                "protection": { "skipPaths": ["/System"] },
+                "officialUninstallers": [{ "vendor": "Vendor", "bundlePrefixes": ["com.v."] }],
+                "rules": [
+                    { "path": "~/Library/Caches", "deep": 2, "filters": [{ "name": "a" }] },
+                    {
+                        "type": "app",
+                        "title": "Tool",
+                        "app": { "bundleId": "com.example.Tool" },
+                        "uninstaller": { "name": "Tool Uninstaller", "what": "run first" },
+                        "items": [{ "path": "/Applications/Tool.app", "what": "bundle" }]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let summary = summarize_doc(&doc, 1);
+        assert_eq!(summary.source_label, "server");
+        assert_eq!(summary.version, "2026.11.16");
+        assert_eq!(summary.compiled_count, 1);
+        assert_eq!(summary.source_count, 1);
+        assert_eq!(summary.skip_path_count, 1);
+        assert_eq!(summary.official_uninstaller_count, 1);
+        assert_eq!(summary.total_rules, 2);
+        assert_eq!(summary.preview.len(), 1);
+        assert!(matches!(
+            &summary.preview[0],
+            RuleSummaryEntry::Compiled {
+                path,
+                deep: 2,
+                filter_count: 1
+            } if path == "~/Library/Caches"
+        ));
+
+        let full = summarize_doc(&doc, 5);
+        assert_eq!(full.preview.len(), 2);
+        assert!(matches!(
+            &full.preview[1],
+            RuleSummaryEntry::Source {
+                kind: "app",
+                title,
+                uninstaller: Some(uninstaller),
+                item_count: 1
+            } if title == "Tool" && uninstaller == "Tool Uninstaller"
+        ));
     }
 }

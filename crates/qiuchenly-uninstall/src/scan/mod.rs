@@ -6,6 +6,7 @@ mod scanner;
 mod source;
 mod walk;
 
-pub(crate) use self::item::{EntryKind, Identity, ScanItem};
+pub use self::item::ScanItem;
+pub(crate) use self::item::{EntryKind, Identity};
 pub(crate) use self::matcher::infer_domain_from_path;
 pub(crate) use self::scanner::Scanner;

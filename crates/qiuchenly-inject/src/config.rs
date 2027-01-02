@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::{InjectError, Result};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct AppConfig {
     #[serde(rename = "packageName")]
     pub(super) package_name: StringList,
@@ -68,9 +68,19 @@ impl AppConfig {
 
         prefix_allowed && suffix_allowed
     }
+
+    pub(super) const fn method(&self) -> crate::InjectMethod {
+        if matches!(self.keygen, Some(true)) {
+            crate::InjectMethod::Keygen
+        } else if self.link_ability.is_some() {
+            crate::InjectMethod::LinkAbility
+        } else {
+            crate::InjectMethod::Dylib
+        }
+    }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(super) enum StringList {
     One(String),
@@ -87,7 +97,7 @@ impl StringList {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct InjectConfig {
     #[serde(default, rename = "AppList")]
     pub(super) app_list: Vec<AppConfig>,

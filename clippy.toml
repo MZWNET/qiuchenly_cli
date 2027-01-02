@@ -11,7 +11,10 @@ doc-valid-idents = [
   "QiuChenAppStore",
   "QiuChenly",
   "Qiuchenly",
+  "Ratatui",
   "SQLite",
+  "TUI",
   "macOS",
+  "oma",
   "..",
 ]

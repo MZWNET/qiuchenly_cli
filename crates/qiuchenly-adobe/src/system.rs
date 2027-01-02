@@ -59,11 +59,29 @@ fn ensure_parent(target: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn copy_asset(source: &Path, target: &Path, recursive: bool) -> Result<()> {
+const MAX_WARNINGS: usize = 64;
+
+pub(crate) fn push_warning(warnings: &mut Vec<String>, message: String) {
+    if warnings.len() < MAX_WARNINGS {
+        warnings.push(message);
+    } else if warnings.len() == MAX_WARNINGS {
+        warnings.push(format!("其余警告已省略（最多保留 {MAX_WARNINGS} 条）"));
+    }
+}
+
+pub(crate) fn copy_asset(
+    source: &Path,
+    target: &Path,
+    recursive: bool,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
     let metadata = match fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            eprintln!("警告: PIMX 资源源路径不存在，跳过: {}", source.display());
+            push_warning(
+                warnings,
+                format!("PIMX 资源源路径不存在，跳过: {}", source.display()),
+            );
             return Ok(());
         }
         Err(error) => {
@@ -246,4 +264,20 @@ pub(crate) fn create_user_pref(path: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_warning_caps_retained_messages_with_overflow_notice() {
+        let mut warnings = Vec::new();
+        for index in 0..MAX_WARNINGS + 10 {
+            push_warning(&mut warnings, format!("warning-{index}"));
+        }
+        assert_eq!(warnings.len(), MAX_WARNINGS + 1);
+        assert_eq!(warnings[0], "warning-0");
+        assert!(warnings[MAX_WARNINGS].contains("其余警告已省略"));
+    }
 }

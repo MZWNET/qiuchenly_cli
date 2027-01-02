@@ -25,12 +25,13 @@ fn extract_zip(archive: &Path) -> Result<TempDir> {
 pub(super) fn install_zip_package(
     downloaded: &DownloadedPackage,
     context: &mut InstallContext,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<PathBuf>> {
     let package = &downloaded.package;
     let staging = extract_zip(&downloaded.path)
         .map_err(|error| error.context(format!("解压 {}", package.full_name)))?;
     context.staging_folder = staging.path().to_path_buf();
-    install_pimx_package(downloaded, staging.path(), context)
+    install_pimx_package(downloaded, staging.path(), context, warnings)
         .map_err(|error| error.context(format!("安装包 {}", package.full_name)))
 }
 
@@ -38,6 +39,7 @@ fn install_pimx_package(
     downloaded: &DownloadedPackage,
     staging: &Path,
     context: &InstallContext,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<PathBuf>> {
     let package = &downloaded.package;
     let pimx_path = find_pimx(staging, &package.name)
@@ -45,7 +47,7 @@ fn install_pimx_package(
     let bytes = fs::read(&pimx_path)
         .map_err(|error| AdobeError::io(format!("读取 {}", pimx_path.display()), error))?;
     let xml = pimx::decode_pimx(&bytes)?;
-    pimx::install_pimx(&xml, context)
+    pimx::install_pimx(&xml, context, warnings)
         .map_err(|error| error.context(format!("安装 PIMX {}", package.full_name)))
 }
 

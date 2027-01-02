@@ -8,10 +8,10 @@ mod signing;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs as unix_fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fmt, fs};
 
 use qiuchenly_core::macos::apps::{self, InstalledApp};
 use qiuchenly_core::macos::archive::image::MountedImage;
@@ -25,6 +25,115 @@ pub use crate::error::{InjectError, Result};
 
 const DEFAULT_BRIDGE: &str = "/Contents/Frameworks/";
 const INJECT_REF: &str = "@executable_path/q";
+
+/// Injection mode configured for a Hayaku application entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InjectMethod {
+    /// Injects a dynamic library via a Mach-O load command.
+    Dylib,
+    /// Uses the desktop client's keygen channel instead of dylib injection.
+    Keygen,
+    /// Injects a dynamic library alongside a `linkAbility` patch.
+    LinkAbility,
+}
+
+impl InjectMethod {
+    /// Returns the canonical string representation for this injection method.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dylib => "dylib",
+            Self::Keygen => "keygen",
+            Self::LinkAbility => "linkAbility",
+        }
+    }
+}
+
+impl fmt::Display for InjectMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Non-wildcard bundle entry from the cached injection list.
+#[derive(Debug, Clone)]
+pub struct InjectableApp {
+    /// Bundle identifier declared in the cached injection list.
+    pub bundle_id: String,
+    /// Whether the bundle identifier matches one of the supplied installed applications.
+    pub installed: bool,
+    /// Injection method configured for the entry.
+    pub method: InjectMethod,
+}
+
+/// Matcher backed by the locally cached `inject-list.json`.
+#[derive(Debug, Clone)]
+pub struct InjectMatcher {
+    config: InjectConfig,
+}
+
+impl InjectMatcher {
+    /// Returns the configured [`InjectMethod`] for `bundle_id`, if matched by the cache.
+    #[must_use]
+    pub fn method_for(&self, bundle_id: &str) -> Option<InjectMethod> {
+        self.config
+            .app_list
+            .iter()
+            .find(|entry| entry.matches(bundle_id))
+            .map(AppConfig::method)
+    }
+}
+
+/// Outcome returned by [`update`].
+#[derive(Debug, Clone)]
+pub enum InjectUpdateOutcome {
+    /// The cached injection list already matches the latest store GUI version.
+    UpToDate {
+        /// Store GUI version string already cached locally.
+        store_version: String,
+    },
+    /// A newer GUI package was downloaded, verified, and cached.
+    Updated {
+        /// Store GUI version string written to the cache.
+        store_version: String,
+        /// Number of application entries in the updated configuration.
+        app_count: usize,
+    },
+}
+
+/// Outcome returned by [`inject_app`].
+#[derive(Debug, Clone)]
+pub struct InjectReport {
+    /// Resolved `.app` bundle path, or an empty path when elevation ran before lookup succeeded.
+    pub app_path: PathBuf,
+    /// Whether execution was re-run with administrator privileges through `osascript`.
+    pub elevated: bool,
+    /// Binaries patched in this process (empty when completed inside an elevated child process).
+    pub patched_binaries: Vec<PathBuf>,
+}
+
+/// Outcome returned by [`restore_app`].
+#[derive(Debug, Clone)]
+pub struct RestoreReport {
+    /// Resolved `.app` bundle path, or an empty path when elevation ran before lookup succeeded.
+    pub app_path: PathBuf,
+    /// Whether execution was re-run with administrator privileges through `osascript`.
+    pub elevated: bool,
+    /// Binaries restored in this process (empty when completed inside an elevated child process
+    /// or when no backups existed).
+    pub restored_binaries: Vec<PathBuf>,
+}
+
+/// Loads an [`InjectMatcher`] from `inject-list.json`, returning `Ok(None)` when no cache exists.
+///
+/// # Errors
+///
+/// Returns an error if reading or parsing the cached injection list fails.
+pub fn load_matcher() -> Result<Option<InjectMatcher>> {
+    Ok(config::load_cached()?.map(|cached| InjectMatcher {
+        config: cached.config,
+    }))
+}
 
 #[derive(Debug)]
 struct InjectionTarget {
@@ -267,61 +376,60 @@ fn dir_creatable(dir: &Path) -> bool {
         .open(&probe)
     {
         Ok(_) => {
-            if let Err(error) = fs::remove_file(&probe) {
-                eprintln!("清理探测文件 {} 失败: {error}", probe.display());
-            }
+            drop(fs::remove_file(&probe));
             true
         }
         Err(_) => false,
     }
 }
 
-/// Lists non-wildcard bundle identifiers from the cached injection configuration and whether each
-/// is installed locally.
+/// Lists non-wildcard bundle identifiers from the cached injection configuration and marks
+/// whether each is present in `installed`.
 ///
 /// # Errors
 ///
 /// Returns [`InjectError::NoCachedInjectList`] if no local cache exists, or an error if reading
-/// the cache or scanning installed applications fails.
-pub fn list() -> Result<()> {
+/// or parsing the cache fails.
+pub fn list_supported(installed: &[InstalledApp]) -> Result<Vec<InjectableApp>> {
     let Some(cached) = config::load_cached()? else {
         return Err(InjectError::NoCachedInjectList);
     };
-    let installed = apps::scan_installed_apps()?;
-    println!("{:<45} {:<10} 注入方式", "bundleId", "已装");
+    let mut apps = Vec::new();
     for entry in &cached.config.app_list {
+        let method = entry.method();
         for pattern in entry.package_name.values() {
             if !pattern.contains('*') && !pattern.contains('-') {
                 let is_installed = installed.iter().any(|app| app.bundle_id == *pattern);
-                let method = if entry.keygen == Some(true) {
-                    "keygen"
-                } else if entry.link_ability.is_some() {
-                    "linkAbility"
-                } else {
-                    "dylib"
-                };
-                println!(
-                    "{:<45} {:<10} {}",
-                    pattern,
-                    if is_installed { "是" } else { "否" },
-                    method
-                );
+                apps.push(InjectableApp {
+                    bundle_id: pattern.clone(),
+                    installed: is_installed,
+                    method,
+                });
             }
         }
     }
 
-    Ok(())
+    Ok(apps)
 }
 
-/// Downloads the latest `QiuChenAppStore` disk image via `aria2c`, verifies its SHA256 digest, and
-/// updates the cached `inject-list.json`.
+fn read_inject_config(mountpoint: &Path) -> Result<InjectConfig> {
+    let config_path = mountpoint.join(
+        "QiuChenAppStore.app/Contents/Resources/HayakuDaemon.app/Contents/Resources/config.json",
+    );
+    let data = fs::read(&config_path)
+        .map_err(|error| InjectError::io(format!("读取 {}", config_path.display()), error))?;
+    serde_json::from_slice(&data).map_err(|source| InjectError::json_parse(&config_path, source))
+}
+
+/// Downloads the latest `QiuChenAppStore` disk image via `downloader`, verifies its SHA256 digest,
+/// and updates the cached `inject-list.json`.
 ///
 /// # Errors
 ///
 /// Returns an error if the store query fails, the response version mismatches, downloading or
 /// checksum verification fails, mounting or reading the embedded `config.json` fails, or writing
 /// the cache fails.
-pub async fn update(aria2c: PathBuf) -> Result<()> {
+pub async fn update(downloader: &Downloader) -> Result<InjectUpdateOutcome> {
     let cached = config::load_cached()?;
     let current_version = cached
         .as_ref()
@@ -335,9 +443,9 @@ pub async fn update(aria2c: PathBuf) -> Result<()> {
         .as_ref()
         .is_some_and(|entry| entry.store_version == package.version)
     {
-        println!("注入列表已是最新（QiuChenAppStore {}）", package.version);
-
-        return Ok(());
+        return Ok(InjectUpdateOutcome::UpToDate {
+            store_version: package.version,
+        });
     }
     let response = client
         .download_gui_update(&package.version, &package)
@@ -349,7 +457,6 @@ pub async fn update(aria2c: PathBuf) -> Result<()> {
         });
     }
     let temp = tempfile::tempdir().map_err(|error| InjectError::io("创建临时目录", error))?;
-    let downloader = Downloader::new(aria2c);
     let dmg = downloader
         .download(
             &response.download_url,
@@ -359,26 +466,22 @@ pub async fn update(aria2c: PathBuf) -> Result<()> {
         .await?;
     checksum::verify_sha256(&dmg, &response.sha256, "下载文件")?;
     let mut mounted = MountedImage::attach(&dmg)?;
-    let config_path = mounted.path().join(
-        "QiuChenAppStore.app/Contents/Resources/HayakuDaemon.app/Contents/Resources/config.json",
-    );
-    let data = fs::read(&config_path)
-        .map_err(|error| InjectError::io(format!("读取 {}", config_path.display()), error))?;
-    let config: InjectConfig = serde_json::from_slice(&data)
-        .map_err(|source| InjectError::json_parse(&config_path, source))?;
-    mounted.detach()?;
-    let count = config.app_list.len();
+    let parsed = read_inject_config(mounted.path());
+    let detach = mounted.detach();
+    let config = parsed?;
+    detach?;
+    let app_count = config.app_list.len();
+    let store_version = package.version;
     let cached = CachedInjectList {
-        store_version: package.version,
+        store_version: store_version.clone(),
         config,
     };
     config::save_cached(&cached)?;
-    println!(
-        "注入列表已更新（QiuChenAppStore {}，{count} 个应用）",
-        cached.store_version
-    );
 
-    Ok(())
+    Ok(InjectUpdateOutcome::Updated {
+        store_version,
+        app_count,
+    })
 }
 
 /// Injects `CoreInject.dylib` into the configured targets for `bundle_id`, elevating privileges
@@ -388,22 +491,37 @@ pub async fn update(aria2c: PathBuf) -> Result<()> {
 ///
 /// Returns an error if locating the app or config fails, the app is protected or unsupported,
 /// patching or signing fails, or privilege elevation fails.
-pub fn inject_app(bundle_id: &str) -> Result<()> {
-    elevate_on_permission_denied(|| inject_app_inner(bundle_id))
+pub fn inject_app(bundle_id: &str) -> Result<InjectReport> {
+    let args = ["inject", "--", bundle_id];
+    elevate_on_permission_denied(
+        bundle_id,
+        &args,
+        || inject_app_inner(bundle_id, &args),
+        |app_path| InjectReport {
+            app_path,
+            elevated: true,
+            patched_binaries: Vec::new(),
+        },
+    )
 }
 
-fn elevate_on_permission_denied(action: impl FnOnce() -> Result<()>) -> Result<()> {
+fn elevate_on_permission_denied<T>(
+    bundle_id: &str,
+    elevate_args: &[&str],
+    action: impl FnOnce() -> Result<T>,
+    on_elevated: impl FnOnce(PathBuf) -> T,
+) -> Result<T> {
     match action() {
         Err(error) if !macos::is_root() && elevate::is_permission_denied(&error) => {
-            eprintln!("{error}");
-            println!("尝试请求管理员权限重试...");
-            elevate::run_elevated()
+            elevate::run_elevated(elevate_args)?;
+            let app_path = locate(bundle_id).map_or_else(|_| PathBuf::new(), |(_, app)| app.path);
+            Ok(on_elevated(app_path))
         }
         result => result,
     }
 }
 
-fn inject_app_inner(bundle_id: &str) -> Result<()> {
+fn inject_app_inner(bundle_id: &str, elevate_args: &[&str]) -> Result<InjectReport> {
     let (config, app) = locate(bundle_id)?;
     ensure_not_mas(&app)?;
     if !config.allows_version(&app.version) {
@@ -429,11 +547,13 @@ fn inject_app_inner(bundle_id: &str) -> Result<()> {
         .collect();
 
     if !macos::is_root() && requires_elevation(&app, &preflight) {
-        println!("{} 需要管理员权限才能写入", app.path.display());
-
-        return elevate::run_elevated();
+        elevate::run_elevated(elevate_args)?;
+        return Ok(InjectReport {
+            app_path: app.path,
+            elevated: true,
+            patched_binaries: Vec::new(),
+        });
     }
-    println!("注入 {} ...", app.path.display());
     prepare_payloads(&dylib_source, &payloads)?;
     for target in &targets {
         let mut backup_name = target.binary.as_os_str().to_owned();
@@ -458,13 +578,14 @@ fn inject_app_inner(bundle_id: &str) -> Result<()> {
             entitlements,
         )?;
     }
-    for target in targets {
-        println!("已注入: {}", target.binary.display());
-    }
     signing::reset_tcc(&config, bundle_id)?;
-    println!("完成");
+    let patched_binaries = targets.into_iter().map(|target| target.binary).collect();
 
-    Ok(())
+    Ok(InjectReport {
+        app_path: app.path,
+        elevated: false,
+        patched_binaries,
+    })
 }
 
 /// Restores `.backup` binaries created during injection and re-signs the application bundle,
@@ -474,11 +595,21 @@ fn inject_app_inner(bundle_id: &str) -> Result<()> {
 ///
 /// Returns an error if locating the app or config fails, the app is Mac App Store protected,
 /// reading or restoring backups fails, re-signing fails, or privilege elevation fails.
-pub fn restore_app(bundle_id: &str) -> Result<()> {
-    elevate_on_permission_denied(|| restore_app_inner(bundle_id))
+pub fn restore_app(bundle_id: &str) -> Result<RestoreReport> {
+    let args = ["inject", "--restore", "--", bundle_id];
+    elevate_on_permission_denied(
+        bundle_id,
+        &args,
+        || restore_app_inner(bundle_id, &args),
+        |app_path| RestoreReport {
+            app_path,
+            elevated: true,
+            restored_binaries: Vec::new(),
+        },
+    )
 }
 
-fn restore_app_inner(bundle_id: &str) -> Result<()> {
+fn restore_app_inner(bundle_id: &str, elevate_args: &[&str]) -> Result<RestoreReport> {
     let (config, app) = locate(bundle_id)?;
     ensure_not_mas(&app)?;
     let mut directories = vec![
@@ -521,33 +652,40 @@ fn restore_app_inner(bundle_id: &str) -> Result<()> {
     }
     let originals: Vec<PathBuf> = pairs.iter().map(|(_, original)| original.clone()).collect();
     if !macos::is_root() && requires_elevation(&app, &originals) {
-        println!("{} 需要管理员权限才能写入", app.path.display());
-
-        return elevate::run_elevated();
+        elevate::run_elevated(elevate_args)?;
+        return Ok(RestoreReport {
+            app_path: app.path,
+            elevated: true,
+            restored_binaries: Vec::new(),
+        });
     }
-    let mut restored = 0;
-    for (backup, original) in &pairs {
-        fs::copy(backup, original).map_err(|error| {
+    let mut restored_binaries = Vec::new();
+    for (backup, original) in pairs {
+        fs::copy(&backup, &original).map_err(|error| {
             InjectError::io(
                 format!("从 {} 还原 {}", backup.display(), original.display()),
                 error,
             )
         })?;
-        fs::remove_file(backup).map_err(|error| {
+        fs::remove_file(&backup).map_err(|error| {
             InjectError::io(format!("删除已还原的备份 {}", backup.display()), error)
         })?;
-        restored += 1;
-        println!("已还原: {}", original.display());
+        restored_binaries.push(original);
     }
-    if restored == 0 {
-        println!("{bundle_id} 没有找到备份");
-
-        return Ok(());
+    if restored_binaries.is_empty() {
+        return Ok(RestoreReport {
+            app_path: app.path,
+            elevated: false,
+            restored_binaries,
+        });
     }
     signing::codesign(&app.path, true, false)?;
-    println!("完成");
 
-    Ok(())
+    Ok(RestoreReport {
+        app_path: app.path,
+        elevated: false,
+        restored_binaries,
+    })
 }
 
 #[cfg(test)]
@@ -700,5 +838,35 @@ mod tests {
             payload_plan(&valid, &app, &targets, "../../../evil.dylib").unwrap_err(),
             InjectError::PayloadOutsideApp { .. }
         ));
+    }
+
+    #[test]
+    fn matches_inject_methods_from_cached_config() {
+        let config: InjectConfig = serde_json::from_value(json!({
+            "AppList": [
+                { "packageName": "com.example.dylib" },
+                { "packageName": "com.example.keygen", "keygen": true },
+                { "packageName": "com.example.link.*", "linkAbility": "patch" }
+            ]
+        }))
+        .unwrap();
+        let matcher = InjectMatcher { config };
+
+        assert_eq!(
+            matcher.method_for("com.example.dylib"),
+            Some(InjectMethod::Dylib)
+        );
+        assert_eq!(
+            matcher.method_for("com.example.keygen"),
+            Some(InjectMethod::Keygen)
+        );
+        assert_eq!(
+            matcher.method_for("com.example.link.helper"),
+            Some(InjectMethod::LinkAbility)
+        );
+        assert_eq!(matcher.method_for("com.example.unknown"), None);
+        assert_eq!(InjectMethod::Dylib.to_string(), "dylib");
+        assert_eq!(InjectMethod::Keygen.to_string(), "keygen");
+        assert_eq!(InjectMethod::LinkAbility.to_string(), "linkAbility");
     }
 }

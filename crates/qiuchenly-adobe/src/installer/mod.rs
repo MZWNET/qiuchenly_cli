@@ -18,6 +18,24 @@ pub(crate) fn install_products(
     products: &[DownloadedProduct],
     destination: &Path,
     language: &str,
+) -> Result<(PathBuf, Vec<String>)> {
+    let mut warnings = Vec::new();
+    match install_products_inner(products, destination, language, &mut warnings) {
+        Ok(main_path) => Ok((main_path, warnings)),
+        Err(error) if warnings.is_empty() => Err(error),
+        Err(error) => Err(error.context(format!(
+            "安装失败（期间产生 {} 条警告: {}）",
+            warnings.len(),
+            warnings.join("；")
+        ))),
+    }
+}
+
+fn install_products_inner(
+    products: &[DownloadedProduct],
+    destination: &Path,
+    language: &str,
+    warnings: &mut Vec<String>,
 ) -> Result<PathBuf> {
     if products.is_empty() {
         return Err(AdobeError::InvalidData(
@@ -30,7 +48,6 @@ pub(crate) fn install_products(
     let mut main_path = None;
     for (index, product) in products.iter().enumerate() {
         let application = &product.application;
-        eprintln!("安装 {} ({})", application.name, application.sap_code);
         if application.is_dmg {
             dmg::install_dmg_package(product)?;
             continue;
@@ -61,7 +78,7 @@ pub(crate) fn install_products(
                     .map_err(|error| error.context(format!("安装 {}", package.name)))?;
                 continue;
             }
-            if let Some(xml) = payload::install_zip_package(downloaded, &mut context)? {
+            if let Some(xml) = payload::install_zip_package(downloaded, &mut context, warnings)? {
                 application_xml = Some(xml);
             }
         }
@@ -86,7 +103,10 @@ pub(crate) fn install_products(
             .map_err(|error| error.context("写入 Adobe 安装数据库"))?;
     } else if let Err(error) = database::register(products, language, main_xml) {
         // Non-root database registration requires elevation; do not fail a completed install.
-        eprintln!("警告: Adobe 数据库注册失败，安装仍已完成: {error}");
+        system::push_warning(
+            warnings,
+            format!("Adobe 数据库注册失败，安装仍已完成: {error}"),
+        );
     }
     apps::clear_extended_attributes(&main_path)?;
 

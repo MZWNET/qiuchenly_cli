@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
-dialoguer.workspace = true
 dirs.workspace = true
 globset.workspace = true
 plist.workspace = true

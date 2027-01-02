@@ -2,34 +2,95 @@
 
 mod delete;
 pub mod error;
-mod history;
+pub mod history;
 pub mod rules;
 mod scan;
-mod selection;
 
 use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use qiuchenly_core::macos::apps;
+use qiuchenly_core::macos::apps::{self, InstalledApp};
 
 pub use crate::error::{Result, UninstallError};
-pub use crate::history::show_history;
 use crate::rules::source::AppContext;
 use crate::rules::{RuleDoc, RuleEntry};
-use crate::scan::{ScanItem, Scanner};
+pub use crate::scan::ScanItem;
+use crate::scan::Scanner;
 
-/// Scans and optionally removes an installed application bundle and its matching leftovers.
+/// Result of scanning an application, orphans, or leftovers before deletion.
+#[derive(Debug, Clone)]
+pub struct ScanPlan {
+    /// Target bundle identifier, or `None` for orphan scans.
+    pub target_bundle_id: Option<String>,
+    /// Resolved application display name when an `.app` bundle was scanned.
+    pub app_name: Option<String>,
+    /// Resolved `.app` bundle path when an `.app` bundle was scanned.
+    pub app_path: Option<PathBuf>,
+    /// Scanned candidate items, including protected non-deletable entries.
+    pub items: Vec<ScanItem>,
+    protected: Vec<PathBuf>,
+}
+
+impl ScanPlan {
+    /// Returns indices into [`Self::items`] that are marked deletable.
+    #[must_use]
+    pub fn deletable_indices(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| item.deletable.then_some(index))
+            .collect()
+    }
+
+    /// Returns the sum of known sizes across all deletable items in bytes.
+    #[must_use]
+    pub fn total_deletable_bytes(&self) -> u64 {
+        self.items
+            .iter()
+            .filter(|item| item.deletable)
+            .filter_map(|item| item.size_bytes)
+            .sum()
+    }
+}
+
+/// Summary of deletions attempted while executing a [`ScanPlan`].
+#[derive(Debug, Clone)]
+pub struct DeleteReport {
+    /// Number of items deleted successfully.
+    pub deleted: usize,
+    /// Total known bytes reclaimed across deleted items.
+    pub freed_bytes: u64,
+    /// Items that failed deletion paired with their localized error messages.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+impl DeleteReport {
+    /// Returns [`UninstallError::DeletePartialFailure`] when any item failed deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UninstallError::DeletePartialFailure`] if [`Self::failed`] is non-empty.
+    pub const fn ensure_complete(&self) -> Result<()> {
+        if self.failed.is_empty() {
+            Ok(())
+        } else {
+            Err(UninstallError::DeletePartialFailure {
+                count: self.failed.len(),
+            })
+        }
+    }
+}
+
+/// Scans an installed application bundle and its matching leftovers without deleting anything.
 ///
-/// Pass either a bundle identifier or a path ending in `.app`. When `yes` is `true`, only
-/// deletable, high-confidence, unshared items are selected without prompting.
+/// Pass either a bundle identifier or a path ending in `.app`.
 ///
 /// # Errors
 ///
-/// Returns an error if the target application cannot be found, rules fail to load or validate, an
-/// official uninstaller is required, interactive selection fails, saving history fails, or one or
-/// more deletions fail.
-pub fn uninstall_app(target: &str, yes: bool, dry_run: bool) -> Result<()> {
+/// Returns an error if the target application cannot be found, rules fail to load or validate, or
+/// an official uninstaller is required.
+pub fn plan_uninstall(target: &str) -> Result<ScanPlan> {
     let app_path = if Path::new(target)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
@@ -58,7 +119,6 @@ pub fn uninstall_app(target: &str, yes: bool, dry_run: bool) -> Result<()> {
     context.load_team_id(&app_path);
     check_official_uninstaller(&doc, &app.bundle_id, &app.name)?;
     check_source_uninstaller(&doc, &context)?;
-    println!("扫描 {} ...", app_path.display());
     let mut scanner = Scanner::new(doc)?;
     scanner.scan_target(&context);
     scanner.items.retain(|item| {
@@ -80,20 +140,33 @@ pub fn uninstall_app(target: &str, yes: bool, dry_run: bool) -> Result<()> {
         .map_err(|err| UninstallError::io(format!("读取 {} 失败", app_path.display()), err))?;
     scanner.items.insert(0, app_item);
     scanner.post_process(false);
-    finish_scan(scanner, yes, dry_run, Some(&app.bundle_id))
+    Ok(build_scan_plan(
+        scanner,
+        Some(app.bundle_id),
+        Some(app.name),
+        Some(app_path),
+    ))
 }
 
-/// Scans for orphaned files that no longer belong to any installed application and optionally
-/// removes them.
+/// Scans for orphaned files that no longer belong to any installed application.
 ///
 /// # Errors
 ///
-/// Returns an error if rules fail to load or validate, installed applications cannot be scanned,
-/// interactive selection fails, saving history fails, or one or more deletions fail.
-pub fn scan_orphans(yes: bool, dry_run: bool) -> Result<()> {
-    println!("扫描孤儿文件 ...");
-    let mut scanner = Scanner::new(rules::load_rules()?)?;
+/// Returns an error if rules fail to load or validate, or if installed applications cannot be
+/// scanned.
+pub fn plan_orphans() -> Result<ScanPlan> {
     let installed_apps = apps::scan_installed_apps()?;
+    plan_orphans_for(&installed_apps)
+}
+
+/// Scans for orphaned files against a caller-supplied list of installed applications, avoiding a
+/// redundant scan of `/Applications` and `~/Applications`.
+///
+/// # Errors
+///
+/// Returns an error if rules fail to load or validate.
+pub fn plan_orphans_for(installed_apps: &[InstalledApp]) -> Result<ScanPlan> {
+    let mut scanner = Scanner::new(rules::load_rules()?)?;
     let installed: HashSet<String> = installed_apps
         .iter()
         .map(|app| app.bundle_id.to_lowercase())
@@ -129,17 +202,15 @@ pub fn scan_orphans(yes: bool, dry_run: bool) -> Result<()> {
             .is_some_and(|domain| !installed.contains(&domain.to_lowercase()))
     });
     scanner.post_process(true);
-    finish_scan(scanner, yes, dry_run, None)
+    Ok(build_scan_plan(scanner, None, None, None))
 }
 
-/// Scans for leftover files matching `app` (a bundle identifier) and optionally removes them.
+/// Scans for leftover files matching `app` (a bundle identifier).
 ///
 /// # Errors
 ///
-/// Returns an error if rules fail to load or validate, interactive selection fails, saving history
-/// fails, or one or more deletions fail.
-pub fn leftovers(app: &str, yes: bool, dry_run: bool) -> Result<()> {
-    println!("按规则扫描 {app} 的残留 ...");
+/// Returns an error if rules fail to load or validate.
+pub fn plan_leftovers(app: &str) -> Result<ScanPlan> {
     let mut scanner = Scanner::new(rules::load_rules()?)?;
     let context = AppContext::bundle_id(app);
     scanner.scan_target(&context);
@@ -148,56 +219,18 @@ pub fn leftovers(app: &str, yes: bool, dry_run: bool) -> Result<()> {
             || scan::infer_domain_from_path(&item.path)
                 .is_some_and(|domain| domain.eq_ignore_ascii_case(app))
     });
-    if scanner.items.is_empty() {
-        println!("没有发现残留");
-        return Ok(());
+    if !scanner.items.is_empty() {
+        scanner.post_process(true);
     }
-    scanner.post_process(true);
-    finish_scan(scanner, yes, dry_run, Some(app))
+    Ok(build_scan_plan(scanner, Some(app.to_owned()), None, None))
 }
 
-fn finish_scan(scanner: Scanner, yes: bool, dry_run: bool, app: Option<&str>) -> Result<()> {
-    let items = scanner.items;
-    let deletable: Vec<&ScanItem> = items.iter().filter(|item| item.deletable).collect();
-    let total: u64 = deletable.iter().filter_map(|item| item.size_bytes).sum();
-    println!(
-        "发现 {} 项（{} 可删），约 {}",
-        items.len(),
-        deletable.len(),
-        fmt_size(total)
-    );
-    for item in &items {
-        let size = item.size_bytes.map_or_else(|| "-".to_owned(), fmt_size);
-        let shared = if item.shared_with.is_empty() {
-            String::new()
-        } else {
-            format!("  [共享: {}]", item.shared_with.join(", "))
-        };
-        println!(
-            "  [{:<4}] {:<6} {:>9} {}{}",
-            if item.deletable { "可删" } else { "保留" },
-            item.confidence,
-            size,
-            item.path.display(),
-            shared
-        );
-        if let Some(reason) = &item.reason {
-            println!("          ↳ {reason}");
-        }
-    }
-    if dry_run {
-        println!("（dry-run，未删除）");
-        return Ok(());
-    }
-    if deletable.is_empty() {
-        println!("没有可删项");
-        return Ok(());
-    }
-    let chosen = selection::select(&deletable, yes)?;
-    if chosen.is_empty() {
-        println!("未选择任何项，退出");
-        return Ok(());
-    }
+fn build_scan_plan(
+    scanner: Scanner,
+    target_bundle_id: Option<String>,
+    app_name: Option<String>,
+    app_path: Option<PathBuf>,
+) -> ScanPlan {
     let mut protected: Vec<PathBuf> = scanner
         .doc
         .protection
@@ -213,44 +246,87 @@ fn finish_scan(scanner: Scanner, yes: bool, dry_run: bool, app: Option<&str>) ->
             .filter(|path| !path.has_glob())
             .map(|path| path.path.clone()),
     );
-    let mut deleted = 0;
-    let mut failed = Vec::new();
-    let mut freed = 0;
-    println!("删除 {} 项...", chosen.len());
-    for item in chosen {
-        match delete::delete(item, &protected) {
-            Ok(()) => {
-                deleted += 1;
-                freed += item.size_bytes.unwrap_or(0);
-            }
-            Err(error) => failed.push((item.path.clone(), error.to_string())),
-        }
+    ScanPlan {
+        target_bundle_id,
+        app_name,
+        app_path,
+        items: scanner.items,
+        protected,
     }
-    println!(
-        "完成: 删除 {deleted} 项，失败 {}，释放 {}",
-        failed.len(),
-        fmt_size(freed)
-    );
-    for (path, reason) in &failed {
-        println!("  失败: {} {}", path.display(), reason);
+}
+
+/// Deletes the items at `selected_indices` from `plan` and records an uninstall history entry.
+///
+/// All indices are validated before any deletion runs. Duplicate indices are deduplicated while
+/// preserving first-seen order. When `selected_indices` is empty, nothing is deleted and no
+/// history entry is appended.
+///
+/// # Errors
+///
+/// Returns [`UninstallError::InvalidSelectionIndex`] if an index is out of bounds,
+/// [`UninstallError::ItemNotDeletable`] if a selected item is marked non-deletable, or
+/// [`UninstallError::HistorySave`] if persisting uninstall history fails after deletion attempts.
+/// Individual item deletion errors are returned inside [`DeleteReport::failed`]; call
+/// [`DeleteReport::ensure_complete`] to convert partial failures into an error.
+pub fn execute_plan(plan: &ScanPlan, selected_indices: &[usize]) -> Result<DeleteReport> {
+    if selected_indices.is_empty() {
+        return Ok(DeleteReport {
+            deleted: 0,
+            freed_bytes: 0,
+            failed: Vec::new(),
+        });
     }
+    let report = delete_selected(plan, selected_indices)?;
     history::append(history::HistoryEntry::new(
-        app,
-        deleted,
-        failed.len(),
-        freed,
+        plan.target_bundle_id.as_deref(),
+        report.deleted,
+        report.failed.len(),
+        report.freed_bytes,
     ))
     .map_err(|error| UninstallError::HistorySave {
         source: Box::new(error),
     })?;
+    Ok(report)
+}
 
-    if !failed.is_empty() {
-        return Err(UninstallError::DeletePartialFailure {
-            count: failed.len(),
-        });
+fn delete_selected(plan: &ScanPlan, selected_indices: &[usize]) -> Result<DeleteReport> {
+    let capacity = selected_indices.len().min(plan.items.len());
+    let mut seen = HashSet::with_capacity(capacity);
+    let mut chosen = Vec::with_capacity(capacity);
+    for &index in selected_indices {
+        let item = plan
+            .items
+            .get(index)
+            .ok_or(UninstallError::InvalidSelectionIndex {
+                index,
+                len: plan.items.len(),
+            })?;
+        if !item.deletable {
+            return Err(UninstallError::ItemNotDeletable {
+                path: item.path.clone(),
+            });
+        }
+        if seen.insert(index) {
+            chosen.push(item);
+        }
     }
-
-    Ok(())
+    let mut deleted = 0;
+    let mut failed = Vec::new();
+    let mut freed_bytes: u64 = 0;
+    for item in chosen {
+        match delete::delete(item, &plan.protected) {
+            Ok(()) => {
+                deleted += 1;
+                freed_bytes = freed_bytes.saturating_add(item.size_bytes.unwrap_or(0));
+            }
+            Err(error) => failed.push((item.path.clone(), error.to_string())),
+        }
+    }
+    Ok(DeleteReport {
+        deleted,
+        freed_bytes,
+        failed,
+    })
 }
 
 fn check_official_uninstaller(doc: &RuleDoc, bundle_id: &str, name: &str) -> Result<()> {
@@ -292,11 +368,13 @@ fn check_source_uninstaller(doc: &RuleDoc, context: &AppContext) -> Result<()> {
     Ok(())
 }
 
+/// Formats a byte count using binary units (`B`, `KiB`, `MiB`, `GiB`).
+#[must_use]
 #[expect(
     clippy::cast_precision_loss,
     reason = "human-readable size formatting tolerates f64 rounding"
 )]
-fn fmt_size(bytes: u64) -> String {
+pub fn fmt_size(bytes: u64) -> String {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
@@ -308,5 +386,108 @@ fn fmt_size(bytes: u64) -> String {
         format!("{:.1} KiB", bytes as f64 / KIB as f64)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn test_plan(items: Vec<ScanItem>) -> ScanPlan {
+        ScanPlan {
+            target_bundle_id: Some("com.example.App".to_owned()),
+            app_name: Some("Example".to_owned()),
+            app_path: None,
+            items,
+            protected: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn scan_plan_computes_deletable_indices_and_total_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let first_path = root.join("first");
+        let second_path = root.join("second");
+        let third_path = root.join("third");
+        for path in [&first_path, &second_path, &third_path] {
+            fs::write(path, "data").unwrap();
+        }
+        let mut first = ScanItem::app(&first_path).unwrap();
+        first.size_bytes = Some(100);
+        let mut second = ScanItem::app(&second_path).unwrap();
+        second.deletable = false;
+        second.size_bytes = Some(500);
+        let mut third = ScanItem::app(&third_path).unwrap();
+        third.size_bytes = Some(250);
+
+        let plan = test_plan(vec![first, second, third]);
+        assert_eq!(plan.deletable_indices(), vec![0, 2]);
+        assert_eq!(plan.total_deletable_bytes(), 350);
+    }
+
+    #[test]
+    fn execute_plan_rejects_invalid_and_protected_indices_before_deleting() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let deletable_path = root.join("deletable");
+        let kept_path = root.join("kept");
+        fs::write(&deletable_path, "a").unwrap();
+        fs::write(&kept_path, "b").unwrap();
+
+        let deletable = ScanItem::app(&deletable_path).unwrap();
+        let mut kept = ScanItem::app(&kept_path).unwrap();
+        kept.deletable = false;
+        let plan = test_plan(vec![deletable, kept]);
+
+        assert!(matches!(
+            delete_selected(&plan, &[0, 5]).unwrap_err(),
+            UninstallError::InvalidSelectionIndex { index: 5, len: 2 }
+        ));
+        assert!(matches!(
+            delete_selected(&plan, &[0, 1]).unwrap_err(),
+            UninstallError::ItemNotDeletable { .. }
+        ));
+        assert!(deletable_path.exists());
+        assert!(kept_path.exists());
+    }
+
+    #[test]
+    fn delete_selected_deduplicates_indices_and_empty_execute_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let target = root.join("item");
+        fs::write(&target, "payload").unwrap();
+        let mut item = ScanItem::app(&target).unwrap();
+        item.size_bytes = Some(7);
+        let plan = test_plan(vec![item]);
+
+        let empty = execute_plan(&plan, &[]).unwrap();
+        assert_eq!(empty.deleted, 0);
+        assert_eq!(empty.freed_bytes, 0);
+        assert_eq!(empty.failed, Vec::<(PathBuf, String)>::new());
+        empty.ensure_complete().unwrap();
+        assert!(target.exists());
+
+        let report = delete_selected(&plan, &[0, 0]).unwrap();
+        assert_eq!(report.deleted, 1);
+        assert_eq!(report.freed_bytes, 7);
+        assert_eq!(report.failed, Vec::<(PathBuf, String)>::new());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn delete_report_ensure_complete_reports_partial_failure() {
+        let report = DeleteReport {
+            deleted: 1,
+            freed_bytes: 64,
+            failed: vec![(PathBuf::from("/tmp/missing"), "denied".to_owned())],
+        };
+        assert!(matches!(
+            report.ensure_complete().unwrap_err(),
+            UninstallError::DeletePartialFailure { count: 1 }
+        ));
     }
 }

@@ -10,7 +10,7 @@ use thiserror::Error;
 /// Convenience result alias using [`UninstallError`].
 pub type Result<T> = result::Result<T, UninstallError>;
 
-/// Errors returned by uninstall rule loading, scanning, selection, deletion, and history I/O.
+/// Errors returned by uninstall rule loading, scanning, deletion, and history I/O.
 #[derive(Debug, Error)]
 pub enum UninstallError {
     /// Error propagated from shared configuration or local application discovery.
@@ -110,9 +110,20 @@ pub enum UninstallError {
     /// Rule requires running the vendor's official uninstaller first.
     #[error("{0}")]
     OfficialUninstallerRequired(String),
-    /// Interactive selection prompt failed.
-    #[error(transparent)]
-    Selection(#[from] dialoguer::Error),
+    /// A selected item index was out of range for the supplied scan plan.
+    #[error("无效的选择索引: {index}（共 {len} 项）")]
+    InvalidSelectionIndex {
+        /// Out-of-bounds index supplied by the caller.
+        index: usize,
+        /// Number of items in the scan plan.
+        len: usize,
+    },
+    /// A selected item in the scan plan is marked non-deletable.
+    #[error("所选项目不可删除: {}", path.display())]
+    ItemNotDeletable {
+        /// Path of the non-deletable item.
+        path: PathBuf,
+    },
     /// Candidate deletion path was relative or contained traversal components.
     #[error("无效的删除路径: {}", path.display())]
     InvalidDeletePath {

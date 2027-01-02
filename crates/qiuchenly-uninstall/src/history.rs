@@ -1,5 +1,6 @@
-//! Persistence and display for `uninstall-history.json`.
+//! Persistence and queries for `uninstall-history.json`.
 
+use std::path::Path;
 use std::{fs, io};
 
 use chrono::Utc;
@@ -11,14 +12,21 @@ use crate::error::{Result, UninstallError};
 const HISTORY_FILE: &str = "uninstall-history.json";
 const MAX_HISTORY_ENTRIES: usize = 100;
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct HistoryEntry {
-    pub(crate) created_at: String,
-    pub(crate) app: Option<String>,
-    pub(crate) deleted_count: usize,
-    pub(crate) failed_count: usize,
-    pub(crate) skipped_count: usize,
-    pub(crate) freed_bytes: u64,
+/// Recorded summary of a completed uninstall deletion run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    /// UTC timestamp recorded when the history entry was created.
+    pub created_at: String,
+    /// Target bundle identifier, or `None` for orphan scans.
+    pub app: Option<String>,
+    /// Number of items deleted successfully.
+    pub deleted_count: usize,
+    /// Number of items that failed deletion.
+    pub failed_count: usize,
+    /// Number of items skipped during deletion.
+    pub skipped_count: usize,
+    /// Total known bytes reclaimed across deleted items.
+    pub freed_bytes: u64,
 }
 
 impl HistoryEntry {
@@ -39,9 +47,8 @@ impl HistoryEntry {
     }
 }
 
-fn load() -> Result<Vec<HistoryEntry>> {
-    let path = config::config_dir()?.join(HISTORY_FILE);
-    match fs::read_to_string(&path) {
+fn load_from(path: &Path) -> Result<Vec<HistoryEntry>> {
+    match fs::read_to_string(path) {
         Ok(raw) => Ok(serde_json::from_str(&raw)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(UninstallError::io(
@@ -49,6 +56,10 @@ fn load() -> Result<Vec<HistoryEntry>> {
             error,
         )),
     }
+}
+
+fn load() -> Result<Vec<HistoryEntry>> {
+    load_from(&config::config_dir()?.join(HISTORY_FILE))
 }
 
 pub(crate) fn append(entry: HistoryEntry) -> Result<()> {
@@ -64,31 +75,42 @@ pub(crate) fn append(entry: HistoryEntry) -> Result<()> {
     Ok(())
 }
 
-/// Prints recorded uninstall history entries sliced by `offset` and `limit`.
+/// Returns recorded uninstall history entries sliced by `offset` and `limit`.
 ///
 /// # Errors
 ///
 /// Returns an error if the configuration directory cannot be resolved or `uninstall-history.json`
 /// cannot be read or parsed.
-pub fn show_history(offset: u64, limit: u64) -> Result<()> {
-    let history = load()?;
-    let mut entries = history
-        .iter()
-        .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .peekable();
-    if entries.peek().is_none() {
-        println!("暂无卸载历史");
+pub fn list(offset: usize, limit: usize) -> Result<Vec<HistoryEntry>> {
+    Ok(load()?.into_iter().skip(offset).take(limit).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_existing_history_json_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY_FILE);
+        assert!(load_from(&path).unwrap().is_empty());
+
+        let entry = HistoryEntry::new(Some("com.example.App"), 3, 1, 2048);
+        let serialized = serde_json::to_string(&[entry]).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert!(raw[0].get("created_at").is_some());
+        assert_eq!(raw[0]["app"], "com.example.App");
+        assert_eq!(raw[0]["deleted_count"], 3);
+        assert_eq!(raw[0]["failed_count"], 1);
+        assert_eq!(raw[0]["skipped_count"], 0);
+        assert_eq!(raw[0]["freed_bytes"], 2048);
+
+        fs::write(&path, serialized).unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].app.as_deref(), Some("com.example.App"));
+        assert_eq!(loaded[0].deleted_count, 3);
+        assert_eq!(loaded[0].failed_count, 1);
+        assert_eq!(loaded[0].freed_bytes, 2048);
     }
-    for entry in entries {
-        println!(
-            "{}  {}  删除 {}  失败 {}  释放 {}",
-            entry.created_at,
-            entry.app.as_deref().unwrap_or("-"),
-            entry.deleted_count,
-            entry.failed_count,
-            crate::fmt_size(entry.freed_bytes)
-        );
-    }
-    Ok(())
 }

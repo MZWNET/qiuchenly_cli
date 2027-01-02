@@ -1,7 +1,9 @@
-//! Command-line client for the Qiuchenly App Store.
+//! Command-line and interactive terminal client for the Qiuchenly App Store.
 
 mod cli;
-mod packages;
+mod console;
+mod service;
+mod tui;
 
 use anyhow::Result;
 use clap::Parser;

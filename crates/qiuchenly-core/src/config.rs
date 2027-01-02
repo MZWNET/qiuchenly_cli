@@ -34,9 +34,25 @@ pub struct Config {
     /// Custom API channels mapped from name to base URL.
     #[serde(default)]
     pub channels: BTreeMap<String, String>,
+    /// Active API channel name selected for default requests.
+    #[serde(default)]
+    pub active_channel: Option<String>,
 }
 
 impl Config {
+    /// Returns `override_channel` if provided, [`Self::active_channel`] when it equals
+    /// [`DEFAULT_CHANNEL`] or exists in [`Self::channels`], or [`DEFAULT_CHANNEL`].
+    #[must_use]
+    pub fn effective_channel<'a>(&'a self, override_channel: Option<&'a str>) -> &'a str {
+        if let Some(channel) = override_channel {
+            return channel;
+        }
+        self.active_channel
+            .as_deref()
+            .filter(|name| *name == DEFAULT_CHANNEL || self.channels.contains_key(*name))
+            .unwrap_or(DEFAULT_CHANNEL)
+    }
+
     /// Resolves the base URL for `name`, returning [`DEFAULT_BASE`] for [`DEFAULT_CHANNEL`].
     ///
     /// # Errors
@@ -181,5 +197,43 @@ mod tests {
         assert_eq!(mode, 0o600);
         let parsed: Config = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(parsed.token.as_deref(), Some("secret-token"));
+    }
+
+    #[test]
+    fn effective_channel_prefers_override_then_valid_active_then_default() {
+        let mut cfg = Config {
+            active_channel: Some("mirror".to_owned()),
+            ..Config::default()
+        };
+        assert_eq!(cfg.effective_channel(Some("custom")), "custom");
+        assert_eq!(cfg.effective_channel(None), DEFAULT_CHANNEL);
+
+        cfg.channels
+            .insert("mirror".to_owned(), "https://mirror.example/api".to_owned());
+        assert_eq!(cfg.effective_channel(None), "mirror");
+        assert_eq!(
+            cfg.effective_channel(Some(DEFAULT_CHANNEL)),
+            DEFAULT_CHANNEL
+        );
+
+        cfg.active_channel = Some(DEFAULT_CHANNEL.to_owned());
+        assert_eq!(cfg.effective_channel(None), DEFAULT_CHANNEL);
+
+        cfg.active_channel = None;
+        assert_eq!(cfg.effective_channel(None), DEFAULT_CHANNEL);
+    }
+
+    #[test]
+    fn active_channel_round_trips_and_defaults_to_none() {
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.active_channel, None);
+
+        let cfg = Config {
+            active_channel: Some("mirror".to_owned()),
+            ..Config::default()
+        };
+        let encoded = serde_json::to_string(&cfg).unwrap();
+        let decoded: Config = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.active_channel.as_deref(), Some("mirror"));
     }
 }

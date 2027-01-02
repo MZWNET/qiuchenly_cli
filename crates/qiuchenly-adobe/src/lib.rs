@@ -20,6 +20,63 @@ use qiuchenly_core::config;
 use qiuchenly_core::transfer::InstallOptions;
 use qiuchenly_core::transfer::aria2::Downloader;
 
+/// Summary of a resolved Adobe product prior to download and installation.
+#[derive(Debug, Clone)]
+pub struct AdobeProductSummary {
+    /// Adobe SAP code (for example, `"PHSP"`).
+    pub sap_code: String,
+    /// Product display name from the Adobe catalog.
+    pub name: String,
+    /// Resolved product version string.
+    pub version: String,
+    /// Number of dependency products installed before the main product.
+    pub dependency_count: usize,
+}
+
+/// Outcome returned by [`install`].
+#[derive(Debug, Clone)]
+pub struct AdobeInstallOutcome {
+    /// Filesystem path of the installed main `.app` bundle.
+    pub installed_path: PathBuf,
+    /// Retained staging directory when [`InstallOptions::keep`] is `true`.
+    pub kept_staging_dir: Option<PathBuf>,
+    /// Non-fatal warnings recorded during asset deployment or database registration.
+    pub warnings: Vec<String>,
+}
+
+/// Resolves catalog metadata for `app` without downloading or installing packages.
+///
+/// Returns `Ok(None)` when no product in the Adobe catalog matches `app`.
+///
+/// # Errors
+///
+/// Returns an error if querying or parsing Adobe catalogs fails, or if dependency resolution
+/// fails.
+///
+/// # Panics
+///
+/// Panics if catalog resolution returns an empty product list, which violates its internal
+/// invariant.
+pub async fn resolve_summary(
+    app: &str,
+    version: Option<&str>,
+    beta: bool,
+) -> Result<Option<AdobeProductSummary>> {
+    let Some(products) = catalog::resolve_products(app, version, beta).await? else {
+        return Ok(None);
+    };
+
+    let main = products
+        .last()
+        .expect("resolve_products returns a non-empty product list");
+    Ok(Some(AdobeProductSummary {
+        sap_code: main.sap_code.clone(),
+        name: main.display_name.clone(),
+        version: main.version.clone(),
+        dependency_count: products.len().saturating_sub(1),
+    }))
+}
+
 /// Resolves, downloads, and installs an Adobe product and its dependencies.
 ///
 /// Returns `Ok(None)` when no product in the Adobe catalog matches `app`.
@@ -39,7 +96,7 @@ pub async fn install(
     version: Option<&str>,
     beta: bool,
     options: &InstallOptions<'_>,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<AdobeInstallOutcome>> {
     let Some(products) = catalog::resolve_products(app, version, beta).await? else {
         return Ok(None);
     };
@@ -65,13 +122,14 @@ pub async fn install(
             .push(download::download_product(downloader, product, staging.path(), language).await?);
     }
 
-    let installed =
+    let (installed_path, warnings) =
         installer::install_products(&downloaded_products, options.destination, language)?;
 
-    if options.keep {
-        let path = staging.keep();
-        println!("安装包已保留: {}", path.display());
-    }
+    let kept_staging_dir = options.keep.then(|| staging.keep());
 
-    Ok(Some(installed))
+    Ok(Some(AdobeInstallOutcome {
+        installed_path,
+        kept_staging_dir,
+        warnings,
+    }))
 }

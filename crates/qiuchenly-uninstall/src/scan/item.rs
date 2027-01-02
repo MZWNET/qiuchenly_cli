@@ -7,26 +7,33 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{FileType, Stat};
 
-#[derive(Clone)]
-pub(crate) struct ScanItem {
-    pub(crate) path: PathBuf,
-    pub(crate) deletable: bool,
-    pub(crate) confidence: &'static str,
-    pub(crate) size_bytes: Option<u64>,
-    pub(crate) reason: Option<String>,
-    pub(crate) shared_with: Vec<String>,
+/// Candidate file, directory, or application bundle discovered during an uninstall scan.
+#[derive(Debug, Clone)]
+pub struct ScanItem {
+    /// Filesystem path of the scanned candidate.
+    pub path: PathBuf,
+    /// Whether the candidate may be deleted according to rule and protection policies.
+    pub deletable: bool,
+    /// Confidence label assigned by the scanner (for example, `"high"` or `"medium"`).
+    pub confidence: &'static str,
+    /// Computed size in bytes, if metadata traversal succeeded.
+    pub size_bytes: Option<u64>,
+    /// Optional explanation for protection or rule match.
+    pub reason: Option<String>,
+    /// Bundle identifiers inferred to share this candidate's directory hierarchy.
+    pub shared_with: Vec<String>,
     pub(crate) identity: Identity,
     pub(crate) from_source: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryKind {
     Dir,
     Symlink,
     Other,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Identity {
     dev: u64,
     ino: u64,

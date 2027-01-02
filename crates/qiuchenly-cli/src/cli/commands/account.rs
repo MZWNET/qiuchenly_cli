@@ -3,7 +3,10 @@
 use std::io;
 
 use anyhow::{Result, bail};
-use qiuchenly_store::account;
+use qiuchenly_store::account as store_account;
+
+use crate::console::style;
+use crate::service::account as account_service;
 
 pub(crate) async fn login(username: &str, password_stdin: bool) -> Result<()> {
     let password = if password_stdin {
@@ -16,15 +19,15 @@ pub(crate) async fn login(username: &str, password_stdin: bool) -> Result<()> {
     if password.is_empty() {
         bail!("密码不能为空");
     }
-    account::login(username, &password).await?;
-    println!("已登录: {username}");
+    account_service::login(username, &password).await?;
+    println!("已登录: {}", style::sanitize_single_line(username));
 
     Ok(())
 }
 
 pub(crate) async fn whoami() -> Result<()> {
-    match account::status().await? {
-        Some(username) => println!("{username}"),
+    match store_account::status().await? {
+        Some(username) => println!("{}", style::sanitize_single_line(&username)),
         None => println!("尚未登录"),
     }
 
@@ -32,7 +35,7 @@ pub(crate) async fn whoami() -> Result<()> {
 }
 
 pub(crate) fn logout() -> Result<()> {
-    account::logout()?;
+    account_service::logout()?;
     println!("已退出登录");
 
     Ok(())

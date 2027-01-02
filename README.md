@@ -1,6 +1,6 @@
 # qiuchenly_cli
 
-A CLI reimplementation of the Qiuchenly App Store, written in Rust.
+A CLI and interactive TUI reimplementation of the Qiuchenly App Store, written in Rust.
 
 ## Motivation
 
@@ -31,6 +31,28 @@ cargo install --path crates/qiuchenly-cli
 - Automated builds are also available via GitHub Actions.
 
 - Nix: `nix profile add github:MZWNET/qiuchenly_cli`, or use the flake's `overlays.default` (`pkgs.qiuchenly-cli`).
+
+## Interactive TUI
+
+Run `qiuchenly` with no arguments (in an interactive terminal) or `qiuchenly tui` to browse, search, and stage operations before executing them:
+
+```sh
+qiuchenly
+qiuchenly tui
+```
+
+Keybindings:
+
+- `Tab` / `BackTab` cycle focus between the search bar, package list, and pending queue (`Left`/`Right` toggle between packages and pending; `Up`/`Down` navigate rows).
+- `1`–`5` (outside search input), `Alt+1`–`Alt+5`, or `[` / `]` switch views: Search, Popular, Categories (`h`/`l` or `<`/`>` cycle categories), Installed (`o` cycles filter), and Injectable (`r` updates the inject list, `s` syncs uninstall rules).
+- `Ctrl+N` / `Ctrl+P` (or `PageDown` at the end of a list) paginate search and category results.
+- `Space` toggles staging install, upgrade, uninstall, or inject on the selected item; `Space` / `Delete` / `Backspace` remove an entry from the pending queue.
+- `Enter` opens the app detail and options modal to pick a specific version (`Up`/`Down`), package type (`p`, pre-cracked requires login), beta releases (`b`), Adobe language (`l`), or post-install injection (`j`), or to stage uninstall (`x`), inject (`i`), or restore (`R`).
+- `Ctrl+U` stages upgrading all outdated apps; `Ctrl+A` stages orphan leftover cleanup.
+- `F1` toggles the pending queue side pane; `F2` opens the account login and store channel manager modal.
+- `Esc` or `Ctrl+G` exits and applies queued operations (or exits immediately if the queue is empty); `Ctrl+C` aborts without applying; `q` outside search prompts when the queue is non-empty.
+
+Exiting with queued operations leaves the alternate screen, prints a summary table, prompts for confirmation (unless `--yes` or `--dry-run` is passed), and runs each operation in order.
 
 ## Common Commands
 
@@ -70,6 +92,7 @@ qiuchenly inject --list
 # BASE_URL is an API root compatible with the default https://api1.xkji.com/api/v1 contract
 qiuchenly channel list
 qiuchenly channel add <NAME> <BASE_URL>
+qiuchenly channel use <NAME>
 qiuchenly search <APP> --channel <NAME>
 qiuchenly channel remove <NAME>
 ```

@@ -175,7 +175,11 @@ fn unknown_placeholder(text: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn install_pimx(xml: &str, context: &InstallContext) -> Result<Option<PathBuf>> {
+pub(crate) fn install_pimx(
+    xml: &str,
+    context: &InstallContext,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
     let document = Document::parse(xml).map_err(|error| AdobeError::xml("解析 PIMX XML", error))?;
     let root = document.root_element();
     if root.tag_name().name() != "Package" {
@@ -188,7 +192,7 @@ pub(crate) fn install_pimx(xml: &str, context: &InstallContext) -> Result<Option
     for section in root.children().filter(Node::is_element) {
         match section.tag_name().name() {
             "Assets" => {
-                if let Some(xml) = install_assets(&section, context)? {
+                if let Some(xml) = install_assets(&section, context, warnings)? {
                     application_xml = Some(xml);
                 }
             }
@@ -200,7 +204,11 @@ pub(crate) fn install_pimx(xml: &str, context: &InstallContext) -> Result<Option
     Ok(application_xml)
 }
 
-fn install_assets(assets: &Node<'_, '_>, context: &InstallContext) -> Result<Option<PathBuf>> {
+fn install_assets(
+    assets: &Node<'_, '_>,
+    context: &InstallContext,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
     let mut application_xml = None;
     for asset in assets.children().filter(Node::is_element) {
         if asset.tag_name().name() != "Asset" {
@@ -226,7 +234,7 @@ fn install_assets(assets: &Node<'_, '_>, context: &InstallContext) -> Result<Opt
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         let source = context.expand(source)?;
         let target = validate_target(&context.expand(target)?)?;
-        system::copy_asset(Path::new(&source), &target, recursive)
+        system::copy_asset(Path::new(&source), &target, recursive, warnings)
             .map_err(|error| error.context(format!("安装资产 {source} 到 {}", target.display())))?;
         if let Some(xml) = application_xml_path(&target) {
             application_xml = Some(xml);
@@ -611,7 +619,8 @@ mod tests {
             <Asset source="[StagingFolder]/payload.txt" target="[UserPreferences]/ignored.txt" ignoreAsset="true"/>
         </Assets></Package>"#;
         let context = test_context(staging.path(), home.path());
-        let tracked = install_pimx(xml, &context).unwrap();
+        let mut warnings = Vec::new();
+        let tracked = install_pimx(xml, &context, &mut warnings).unwrap();
         let preferences = home.path().join("Library/Preferences");
         assert_eq!(
             fs::read_to_string(preferences.join("payload.txt")).unwrap(),
@@ -628,6 +637,8 @@ mod tests {
         assert!(!preferences.join("missing.txt").exists());
         assert!(!preferences.join("ignored.txt").exists());
         assert!(tracked.is_none());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("missing.txt"));
     }
 
     #[test]
@@ -642,19 +653,23 @@ mod tests {
             <Asset source="[StagingFolder]/AMT/application.xml" target="[UserCommon]/Adobe/Test/Alt/AMT/application.xml"/>
         </Assets></Package>"#;
         let context = test_context(staging.path(), home.path());
-        let mut tracked = install_pimx(xml, &context).unwrap();
+        let mut warnings = Vec::new();
+        let mut tracked = install_pimx(xml, &context, &mut warnings).unwrap();
         let base = home.path().join("Library/Application Support/Adobe/Test");
         assert_eq!(
             tracked,
             Some(base.join("Alt").join("AMT").join("application.xml"))
         );
-        assert_eq!(install_pimx("<Package/>", &context).unwrap(), None);
+        assert_eq!(
+            install_pimx("<Package/>", &context, &mut warnings).unwrap(),
+            None
+        );
         assert_eq!(
             tracked,
             Some(base.join("Alt").join("AMT").join("application.xml"))
         );
         let next_xml = r#"<Package><Assets><Asset source="[StagingFolder]/AMT/application.xml" target="[UserCommon]/Adobe/Test/Last/AMT/application.xml"/></Assets></Package>"#;
-        if let Some(xml) = install_pimx(next_xml, &context).unwrap() {
+        if let Some(xml) = install_pimx(next_xml, &context, &mut warnings).unwrap() {
             tracked = Some(xml);
         }
         assert_eq!(
@@ -677,7 +692,7 @@ mod tests {
             <Asset source="[StagingFolder]/Bundle" target="[UserCommon]/Adobe/Test/Bundle" recursive="true"/>
         </Assets></Package>"#;
         let context = test_context(staging.path(), home.path());
-        install_pimx(xml, &context).unwrap();
+        install_pimx(xml, &context, &mut Vec::new()).unwrap();
         let target = home
             .path()
             .join("Library/Application Support/Adobe/Test/Bundle");
@@ -703,7 +718,7 @@ mod tests {
             <Asset source="[StagingFolder]/x" target="[UserPreferences]/../../../evil.txt"/>
         </Assets></Package>"#;
         let context = test_context(staging.path(), home.path());
-        let error = install_pimx(xml, &context).unwrap_err();
+        let error = install_pimx(xml, &context, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("穿越"));
     }
 
@@ -713,7 +728,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let xml = "<Package><Commands><MysteryCommand><Path>[INSTALLDIR]</Path></MysteryCommand></Commands></Package>";
         let context = test_context(staging.path(), home.path());
-        let error = install_pimx(xml, &context).unwrap_err();
+        let error = install_pimx(xml, &context, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("不支持的 PIMX 命令"));
     }
 
@@ -724,20 +739,20 @@ mod tests {
         let context = test_context(staging.path(), home.path());
         let traversal = "<Package><Commands><DeleteDirectory><Path>[UserPreferences]/../../../tmp/evil</Path></DeleteDirectory></Commands></Package>";
         assert!(
-            install_pimx(traversal, &context)
+            install_pimx(traversal, &context, &mut Vec::new())
                 .unwrap_err()
                 .to_string()
                 .contains("穿越")
         );
         let bad_mode = "<Package><Commands><Permission><Path>[INSTALLDIR]</Path><PermissionValue>-R</PermissionValue></Permission></Commands></Package>";
         assert!(
-            install_pimx(bad_mode, &context)
+            install_pimx(bad_mode, &context, &mut Vec::new())
                 .unwrap_err()
                 .to_string()
                 .contains("PermissionValue 无效")
         );
         let symlink = "<Package><Commands><CreateSymlink><Target>../Frameworks/Core</Target><Path>[UserCommon]/link</Path></CreateSymlink></Commands></Package>";
-        install_pimx(symlink, &context).unwrap();
+        install_pimx(symlink, &context, &mut Vec::new()).unwrap();
         assert_eq!(
             fs::read_link(home.path().join("Library/Application Support/link")).unwrap(),
             PathBuf::from("../Frameworks/Core")
